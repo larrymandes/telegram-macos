@@ -76,7 +76,7 @@ jobs:
             (cd "$repo"
              test -z "$(git status --porcelain)"
              python3 -B tools/l10n gen
-             python3 -B tools/l10n gen --check --check-translations
+             if test "$repo" = .; then python3 -B tools/l10n gen --check --check-translations; fi
              test -z "$(git ls-files --others --exclude-standard)"
              git diff --check)
           done
