@@ -1,0 +1,101 @@
+name: BusinessUI import check
+on:
+  push:
+    branches: [check-business-mapkit]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'larrymandes/telegram-macos'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Compare Swift syntax trees and imports
+        run: |
+          swiftc --version
+          swiftc -frontend -parse packages/BusinessUI/Sources/BusinessUI/*.swift
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess,re
+          path = Path('packages/BusinessUI/Sources/BusinessUI/AutomaticBusinessMessageSetupChatContents.swift')
+          before = subprocess.check_output(['git', 'show', 'HEAD~2:'+str(path)])
+          after = path.read_bytes()
+          assert before.replace(b'import MapKit\n',b'') == after
+          def parsed(data):
+              output = subprocess.check_output(['swiftc','-frontend','-dump-parse','-'],input=data).decode()
+              imports=[line.strip() for line in output.splitlines() if 'import_decl' in line]
+              print('Direct imports',imports)
+              assert 'class_decl' in output
+              return output.split('(class_decl',1)[1], imports
+          a,old = parsed(before)
+          b,new = parsed(after.replace(b'import ChatModeTypes\n',b'import ChatModeTypes\n\n'))
+          assert a == b
+          assert len(old) == len(new)+1 and any('MapKit' in line for line in old) and not any('MapKit' in line for line in new)
+          assert all('import MapKit' not in f.read_text() for f in path.parent.rglob('*.swift'))
+          print('Same class declaration tree, no MapKit imports in BusinessUI sources')
+          PY
+      - name: Loom and Dictator sources
+        run: |
+          git update-ref refs/remotes/origin/loom HEAD~2
+          for try in 1 2 3 4; do
+            git submodule update --init --depth 1 -- packages/Loom tools/agent-harness && break
+            [ $try = 4 ] && exit 1
+            sleep $((try * 10))
+          done
+      - name: Lints
+        run: |
+          python3 -I - <<'PY'
+          import re, subprocess, sys
+          names = ["lint-swift-size", "lint-deps", "lint-libraries", "lint-platform", "lint-skin-coverage", "lint-skin-branches", "lint-native-ui", "lint-screen-registrations"]
+          GREW = re.compile(r"^(.*?) (?:grew from \d+ to|is new \()\s*(\d+) lines")
+          def start(folder, name):
+              extra = ["--base", "origin/loom"] if name == "lint-native-ui" else []
+              return subprocess.Popen(["python3", "-B", "tools/" + name, "--ci", *extra], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+          def finish(jobs):
+              return {name: (job.communicate()[0], job.returncode) for name, job in jobs.items()}
+          def problems(text):
+              sizes, lines = {}, set()
+              for line in text.splitlines():
+                  match = GREW.match(line)
+                  if match:
+                      sizes[match[1]] = int(match[2])
+                  elif not re.match(r"Swift lines:|lint-deps: \d", line):  # totals, not problems
+                      line = re.sub(r"\bin \d+(?:\.\d+)? s\b", "", line)  # run time
+                      lines.add(re.sub(r":\d+(?::\d+)?:", ":", line))
+              return sizes, lines
+          results = finish({n: start(".", n) for n in names})
+          failed = [n for n in names if results[n][1]]
+          # A problem that loom already has is not this pull request's.
+          # Swift growth is reported but never fails (owner, 2026-12-21).
+          if failed:
+              base = "../loom-base"
+              subprocess.run(["git", "worktree", "add", "-q", "--detach", base, "origin/loom"], check=True)
+              for path in ("packages/Loom", "tools/agent-harness"):
+                  subprocess.run(["rm", "-rf", f"{base}/{path}"], check=True)
+                  subprocess.run(["cp", "-R", path, f"{base}/{path}"], check=True)
+              before = finish({n: start(base, n) for n in failed})
+          bad = False
+          for name in names:
+              text, code = results[name]
+              if not code:
+                  print("ok", name)
+                  continue
+              fresh = [text[-6000:]]
+              if before[name][1]:
+                  (sizes, lines), (old_sizes, old_lines) = problems(text), problems(before[name][0])
+                  fresh = [f"{unit}: {size} lines, {old_sizes.get(unit, 'within its limit')} on loom" for unit, size in sizes.items() if size > old_sizes.get(unit, 0)]
+                  fresh += sorted(lines - old_lines)
+              if name == "lint-swift-size" and code == 1 and problems(text)[0] and "Traceback" not in text:
+                  print("ok", name, "(growth is accepted)", *(f"{unit}: {size} lines" for unit, size in problems(text)[0].items()), sep="\n  ")
+                  continue
+              if fresh:
+                  bad = True
+                  print(f"FAILED {name}", *fresh, sep="\n  ")
+              else:
+                  print("ok", name, "(loom has open problems here, none added)")
+          sys.exit(bad)
+          PY
