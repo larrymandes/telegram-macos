@@ -1,0 +1,16 @@
+name: Skin split regression tests
+on:
+  push:
+    branches: [codex/check-skin-split-1509]
+permissions:
+  contents: read
+jobs:
+  pack:
+    if: github.repository == 'larrymandes/telegram-macos'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest -v tools.skins.test_pack
