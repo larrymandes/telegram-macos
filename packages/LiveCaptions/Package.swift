@@ -63,7 +63,7 @@ let package = Package(
     ]
 )
 
-#if os(Linux) || os(Windows)
+#if !os(macOS)
 package.products.removeAll { $0.name != "LiveCaptions" }
 package.targets.removeAll { ["TinyASR", "LiveCaptionsCore", "LiveCaptionsServer", "LiveCaptionsCoreTests"].contains($0.name) }
 package.targets.first { $0.name == "LiveCaptions" }?.exclude = ["LiveCaptionsClient.swift", "LiveCaptionsXPCProtocols.swift"]

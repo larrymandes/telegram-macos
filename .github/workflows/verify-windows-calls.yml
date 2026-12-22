@@ -28,8 +28,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          git archive 9db0cee8 packages/LiveCaptions | tar -xf - -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP"
+          mkdir before
+          git archive 9db0cee8 packages/LiveCaptions | tar -xf - -C before
+          cd before
           if swift test --package-path packages/LiveCaptions >before.log 2>&1; then
             echo "baseline passed"
             exit 1
