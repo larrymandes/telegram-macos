@@ -78,10 +78,13 @@ final class ExportOverviewWriterTests: XCTestCase {
         XCTAssertNil(writer.writeError)
         try FileManager.default.createDirectory(at: directory.appendingPathComponent("export_results.html"), withIntermediateDirectories: false)
         writer.writeIndex(fileName: "export_results.html", title: "Export", accountName: nil, accountAvatarSrc: nil, accountColorIndex: 0, accountInitials: "", menu: [], chatsHeader: nil, chats: [])
-        let first = try XCTUnwrap(writer.writeError as NSError?)
-        XCTAssertEqual(first.domain, NSCocoaErrorDomain)
+        let first = try XCTUnwrap(writer.writeError as? CocoaError)
+        let path = try XCTUnwrap(first.filePath)
+        XCTAssertTrue(path.hasSuffix("export_results.html"))
         writer.writeListPage(fileName: "missing/contacts.html", title: "Contacts", about: nil, entries: [])
-        XCTAssertTrue(writer.writeError as NSError? === first)
+        let retained = try XCTUnwrap(writer.writeError as? CocoaError)
+        XCTAssertEqual(retained.code, first.code)
+        XCTAssertEqual(retained.filePath, path)
     }
 
     private func makeDirectory() throws -> URL {
