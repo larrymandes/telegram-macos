@@ -8,14 +8,15 @@ struct ExportThemeColors {
     public let link: String
     let surface: String
     let border: String
-    init(background: String, text: String, secondaryText: String, accent: String, link: String, surface: String, border: String) {
-        self.background = background
-        self.text = text
-        self.secondaryText = secondaryText
-        self.accent = accent
-        self.link = link
-        self.surface = surface
-        self.border = border
+}
+
+extension ExportThemeColors {
+    init(background: UInt32, text: UInt32, secondaryText: UInt32, accent: UInt32, link: UInt32, surface: UInt32, border: UInt32) {
+        func hex(_ argb: UInt32) -> String {
+            String(format: "#%06x", argb & 0xffffff)
+        }
+        self.init(background: hex(background), text: hex(text), secondaryText: hex(secondaryText),
+                  accent: hex(accent), link: hex(link), surface: hex(surface), border: hex(border))
     }
 }
 

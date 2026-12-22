@@ -1,4 +1,4 @@
-import Cocoa
+import Foundation
 import Postbox
 import TelegramCore
 import MtProtoKit
@@ -59,18 +59,15 @@ enum ChatExportUpdate: Equatable {
 }
 
 func currentExportThemeColors() -> ExportThemeColors {
-    func hex(_ color: NSColor) -> String {
-        return String(format: "#%06x", color.argb & 0xffffff)
-    }
     let p = theme.colors
     return ExportThemeColors(
-        background: hex(p.background),
-        text: hex(p.text),
-        secondaryText: hex(p.grayText),
-        accent: hex(p.accent),
-        link: hex(p.link),
-        surface: hex(p.grayBackground),
-        border: hex(p.border)
+        background: p.background.argb,
+        text: p.text.argb,
+        secondaryText: p.grayText.argb,
+        accent: p.accent.argb,
+        link: p.link.argb,
+        surface: p.grayBackground.argb,
+        border: p.border.argb
     )
 }
 
