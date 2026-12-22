@@ -1,0 +1,142 @@
+name: Verify ChatExportUI localization and portable export
+on:
+  push:
+    branches: [verify-1648-l10n]
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'larrymandes/telegram-macos' && github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: candidate
+    env:
+      OLD_HEAD: 5a8d218fdff8ff04c244b833340d9bddd6d52b8b
+      MANIFEST: packages/ChatExportUI/Package.swift
+      MANIFEST_BLOB: 1cecb8781cf365953769b55b105f14348c927ed2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Require exact candidate and workflow-only verification changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$OLD_HEAD" HEAD
+          test "$(git rev-parse "HEAD:$MANIFEST")" = "$MANIFEST_BLOB"
+          test "$(git hash-object "$MANIFEST")" = "$MANIFEST_BLOB"
+          git diff --exit-code "$OLD_HEAD" HEAD -- . ":(exclude)$MANIFEST" ':(exclude).github/workflows/verify-1648-l10n.yml'
+          git diff --check "$OLD_HEAD" HEAD
+
+      - if: runner.os == 'Linux'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 5a8d218fdff8ff04c244b833340d9bddd6d52b8b
+          path: previous
+          persist-credentials: false
+
+      - name: Prove the old failure and clean targeted generation
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          generated='packages/ChatExportUI/Sources/ChatExportUI/Strings+ChatExportUI.swift'
+          for repo in ../previous .; do
+            git -C "$repo" submodule update --init --depth 1 -- packages/Loom tools/agent-harness
+            test -z "$(git -C "$repo" status --porcelain)"
+          done
+          rc=0
+          (cd ../previous && python3 -B tools/l10n gen --check ChatExportUI) >"$RUNNER_TEMP/old-target" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/old-target"
+          test "$rc" = 1
+          grep -Fx "$generated: generated output is stale; run tools/l10n gen" "$RUNNER_TEMP/old-target"
+          python3 -B tools/l10n gen --check --check-translations ChatExportUI
+          python3 -B tools/l10n gen ChatExportUI
+          git ls-files --error-unmatch "$generated"
+          test -z "$(git status --porcelain)"
+          python3 -B -m unittest tools.tests.test_l10n_source tools.tests.test_l10n_generation tools.tests.test_lint_deps
+
+      - name: Compare whole-repository generation from clean checkouts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          generated='packages/ChatExportUI/Sources/ChatExportUI/Strings+ChatExportUI.swift'
+          for repo in ../previous .; do
+            (cd "$repo"
+             test -z "$(git status --porcelain)"
+             python3 -B tools/l10n gen
+             python3 -B tools/l10n gen --check --check-translations
+             test -z "$(git ls-files --others --exclude-standard)"
+             git diff --check)
+          done
+          # Original head deletes this file. No candidate change is allowed to it.
+          test ! -e "../previous/$generated"
+          test -f "$generated"
+          git diff --exit-code -- "$generated"
+          # The entire remaining generated diff, including existing ChatUI drift,
+          # must be byte-identical. Nothing else is exempted on the candidate.
+          git -C ../previous diff --binary --full-index --no-ext-diff -- . ":(exclude)$generated" >"$RUNNER_TEMP/old-rest.diff"
+          git diff --binary --full-index --no-ext-diff >"$RUNNER_TEMP/new.diff"
+          diff -u "$RUNNER_TEMP/old-rest.diff" "$RUNNER_TEMP/new.diff"
+          if test -s "$RUNNER_TEMP/new.diff"; then git apply --reverse "$RUNNER_TEMP/new.diff"; fi
+          test -z "$(git status --porcelain)"
+
+      - name: Swift 6.2.3 on Ubuntu (standard runner, digest-pinned official image)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          image='swift:6.2.3-noble@sha256:6dd90eb2359663a2cde8f03e9951f488b23134b3b8fce20e9dcb6cada75dd803'
+          docker pull "$image"
+          docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src "$image" bash -euo pipefail -c '
+            swift --version | tee /tmp/version
+            grep -F "Swift version 6.2.3 " /tmp/version
+            swiftc -frontend -parse packages/ChatExportUI/Sources/ChatExportUI/ChatExportHtmlWriter.swift packages/ChatExportUI/Tests/ChatExportUITests/ChatExportHtmlWriterTests.swift
+            swift test --package-path packages/ChatExportUI
+            swift test -c release --package-path packages/ChatExportUI'
+
+      - name: Swift 6.2.3 on Windows (standard runner, pinned official installer)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://download.swift.org/swift-6.2.3-release/windows10/swift-6.2.3-RELEASE/swift-6.2.3-RELEASE-windows10.exe'
+          $exe = Join-Path $env:RUNNER_TEMP 'swift-6.2.3-x64.exe'
+          $expected = '10A4D887C383BEC128F3F11B8CAAAE8FBD0D13FF10CC9844C578B6560F1F3E77'
+          Invoke-WebRequest $url -OutFile $exe
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $expected) { throw 'Incorrect Swift installer hash' }
+          $p = Start-Process -FilePath $exe -ArgumentList '/quiet','/norestart' -Wait -PassThru -WindowStyle Hidden
+          if ($p.ExitCode -notin @(0,3010)) { throw "Swift installer exit $($p.ExitCode)" }
+          # Bring the installed SDK/bin paths into this process only. No caches,
+          # environment dumps or installer logs are uploaded.
+          $paths = @()
+          foreach ($scope in @('User','Machine')) {
+            $vars = [Environment]::GetEnvironmentVariables($scope)
+            $paths += @($vars['Path'] -split ';' | Where-Object { $_ })
+            foreach ($key in $vars.Keys) {
+              if ($key -match '^(SWIFT|SDKROOT$|DEVELOPER_DIR$|XCTEST)') {
+                [Environment]::SetEnvironmentVariable($key,$vars[$key],'Process')
+              }
+            }
+          }
+          $env:Path = [Environment]::ExpandEnvironmentVariables((($paths + ($env:Path -split ';')) | Select-Object -Unique) -join ';')
+          $version = swift --version
+          $version
+          if ($LASTEXITCODE -ne 0 -or ($version -join ' ') -notmatch 'Swift version 6\.2\.3\b') { throw 'Unexpected Swift version' }
+          swiftc -frontend -parse packages/ChatExportUI/Sources/ChatExportUI/ChatExportHtmlWriter.swift packages/ChatExportUI/Tests/ChatExportUITests/ChatExportHtmlWriterTests.swift
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          swift test --package-path packages/ChatExportUI
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          swift test -c release --package-path packages/ChatExportUI
+          exit $LASTEXITCODE
