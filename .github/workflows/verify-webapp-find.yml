@@ -1,0 +1,41 @@
+name: Test portable browser find state machine
+on:
+  push:
+    branches: [verify-webapp-find]
+permissions:
+  contents: read
+jobs:
+  tests:
+    if: github.repository == 'larrymandes/telegram-macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@main
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - run: swift --version
+      - name: Parse the changed Swift files
+        run: swiftc -frontend -parse packages/WebAppUI/BrowserFind/BrowserPageFind.swift packages/WebAppUI/Tests/BrowserFindTests/BrowserPageFindTests.swift packages/WebAppUI/Sources/WebAppUI/BrowserTabData.swift packages/WebAppUI/Sources/WebAppUI/WebappBrowserSession.swift packages/WebAppUI/Sources/WebAppUI/WebpageModalSession.swift packages/WebAppUI/Sources/WebAppUI/WebsitePage.swift
+      - run: swift test --package-path packages/WebAppUI
+      - run: swift test -c release --package-path packages/WebAppUI
+  lint:
+    if: github.repository == 'larrymandes/telegram-macos'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Portable imports
+        run: python3 -B tools/lint-portable --ci
+      - name: Platform services
+        run: python3 -B tools/lint-platform --ci
