@@ -14,21 +14,56 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-      - name: Measure native U/V planes (not full decode)
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/ci-only/chroma-oracle/
+            /packages/MediaDecodeXPC/Sources/MediaDecodeFFmpeg/MediaDecodeFFmpeg.c
+      - name: Record host and compile pinned two-plane production loop
+        id: build
+        timeout-minutes: 3
         shell: bash
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           job=.github/ci-only/chroma-oracle
           out="$RUNNER_TEMP/chroma-oracle"
           mkdir -p "$out"
           { sw_vers; uname -m; sysctl -n machdep.cpu.brand_string; xcrun clang --version; git rev-parse HEAD; } | tee "$out/host.txt"
           python3 "$job/extract.py" "$out/scale_chroma.inc" | tee -a "$out/host.txt"
           xcrun clang -std=gnu11 -O3 -Wall -Wextra -Werror -I "$out" "$job/oracle.c" -framework Accelerate -o "$RUNNER_TEMP/oracle"
-          "$RUNNER_TEMP/oracle" "$out/oracle.tsv" "$out/benchmark.tsv" 2>&1 | tee "$out/summary.txt"
-          cat "$out/benchmark.tsv"
           cp "$job/README.md" "$out/"
-          (cd "$out"; shasum -a 256 host.txt scale_chroma.inc oracle.tsv benchmark.tsv summary.txt README.md > SHA256SUMS; cat SHA256SUMS; wc -l -c oracle.tsv)
-      - name: Retain native reference planes and timing samples
+      - name: First 16 small regular cases (32 U/V rows), 25s process limit
+        id: core
+        timeout-minutes: 2
+        run: python3 .github/ci-only/chroma-oracle/phases.py "$RUNNER_TEMP/chroma-oracle" "$RUNNER_TEMP/oracle" core
+      - name: Checkpoint core without waiting for degenerate cases or timing
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vimage-core
+          path: ${{ runner.temp }}/chroma-oracle/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Bounded edge, axis and tiny probes
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 4
+        run: python3 .github/ci-only/chroma-oracle/phases.py "$RUNNER_TEMP/chroma-oracle" "$RUNNER_TEMP/oracle" edges axis tiny
+      - name: Checkpoint raw finite reference bytes even if a probe failed
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vimage-planes
+          path: ${{ runner.temp }}/chroma-oracle/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Native baseline 1080p and 2160p, 45s process limit each
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 4
+        run: python3 .github/ci-only/chroma-oracle/phases.py "$RUNNER_TEMP/chroma-oracle" "$RUNNER_TEMP/oracle" bench1080 bench2160
+      - name: Record final checksums
+        if: always() && steps.build.outcome == 'success'
+        run: cd "$RUNNER_TEMP/chroma-oracle"; shasum -a 256 ./* | tee SHA256SUMS
+      - name: Retain final data and stage statuses
+        if: always() && steps.build.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: native-vimage-chroma-oracle
