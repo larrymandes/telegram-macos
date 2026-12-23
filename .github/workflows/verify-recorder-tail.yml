@@ -1,0 +1,38 @@
+name: Recorder tail public Opus reference
+on:
+  push:
+    branches: [verify-recorder-tail]
+permissions:
+  contents: read
+jobs:
+  public-opus:
+    if: github.repository == 'larrymandes/telegram-macos'
+    runs-on: macos-26-intel
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+          submodules: false
+      - name: Compare baseline and product with the pinned public Opus writer and reader
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers; uname -m; xcrun swiftc --version
+          test "$(git rev-parse HEAD^1^{tree})" = 726254e439ff4bd2ed17325f7e318ebf8cc02408
+          git merge-base --is-ancestor f5c3092887fc5f36337e3c8fe0d7493bfe8f0f71 HEAD^
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/verification/recorder-tail/main.in .github/verification/recorder-tail/verify.py .github/workflows/verify-recorder-tail.yml | sort)"
+          test "$(git rev-parse HEAD:submodules/telegram-ios)" = edcf15188e249e0521697924ab987a5a30619e46
+          mkdir -p "$RUNNER_TEMP/recorder-result"
+          python3 -u .github/verification/recorder-tail/verify.py . 2>&1 | tee "$RUNNER_TEMP/recorder-result/run.log"
+          cp "$RUNNER_TEMP"/public-opus-*/*.ogg "$RUNNER_TEMP/recorder-result/"
+          cd "$RUNNER_TEMP/recorder-result"
+          shasum -a 256 *.ogg > SHA256SUMS
+      - name: Retain the 14 streams, checksums and run log
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: recorder-tail-public-opus
+          path: ${{ runner.temp }}/recorder-result/
+          if-no-files-found: error
+          retention-days: 7
