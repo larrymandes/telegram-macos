@@ -10,10 +10,10 @@ tests='testP3PNG16To8AndEightBitNoOp|testJPEGQualityAndP3Profile|testP3PatternMa
 case "$1" in
 prepare)
     exec > >(tee "$evidence/pins.log") 2>&1
-    test "$(git rev-parse HEAD:packages/PlatformMac/Sources)" = c7b63d78c5a76fcac1631c5f3be68bd73602abb4
-    test "$(git rev-parse HEAD:packages/PlatformServices/Sources)" = 5c26d5fe8f7bb21a7e4358f3cebfbd3ba9526443
-    git merge-base --is-ancestor b34a3cc07d4d7b07c85de824d161a98b12b446af HEAD
-    git merge-base --is-ancestor 8f3edb4fcceb233335366c34af9931227cf059f0 HEAD
+    test "$(git rev-parse HEAD:packages/PlatformMac/Sources)" = 8904d49997a0ab0833a80f24904c6415b90a9fbf
+    test "$(git rev-parse HEAD:packages/PlatformServices/Sources)" = 676caeb70e59fb76d7da8c8dc40923bc63f9a014
+    test "$(git rev-parse HEAD^2^{tree})" = 9f68cf0103739cc930c7e2fa4410e6c89939a067
+    git merge-base --is-ancestor 48993615895b9400fbc76374ed1079e27ef2fffb HEAD
     sw_vers; uname -m; xcrun xcodebuild -version; xcrun swift --version
     python3 "$job/extract.py" "$job"
     mkdir -p "$job/Sources"

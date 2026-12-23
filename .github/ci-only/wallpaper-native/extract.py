@@ -1,6 +1,6 @@
 from pathlib import Path
 import hashlib,subprocess,sys
-job=Path(sys.argv[1]);base="8f3edb4fcceb233335366c34af9931227cf059f0"
+job=Path(sys.argv[1]);base="48993615895b9400fbc76374ed1079e27ef2fffb"
 p="packages/TelegramMedia/Sources/WallpaperMedia/WallpaperCache.swift"
 old=subprocess.check_output(["git","show",base+":"+p]).decode()
 assert hashlib.sha1(b"blob "+str(len(old.encode())).encode()+b"\0"+old.encode()).hexdigest()=="0ede79eeb5f320f4ee3760f707b4a8955148bd7f"
@@ -22,3 +22,13 @@ assert "quality: 0.7" in dark and "preservingColorProfile: true" in dark
     +"    guard var image=Platform.current.image(cg) else{return nil}\n"+dark+"\n}\n")
 for label,s in [("original render methods",ref),("candidate exact rewrite and metadata",rewrite),("candidate exact dark decision",dark)]:
     print(label,hashlib.sha256(s.encode()).hexdigest())
+
+# Exercise the official combined compressor/thumbnail regression byte-for-byte, not a local clone.
+testPath="packages/PlatformMac/Tests/PlatformMacTests/MacImageEncodingTests.swift"
+referenceTests=subprocess.check_output(["git","show",base+":"+testPath]).decode()
+candidateTests=Path(testPath).read_text()
+m="    func testTheInstalledCompressorIsAskedFirstAndImageIOEncodesTheRest()"
+n="    func testPngDataEncodesCGImageAndRejectsOtherObjects()"
+up=block(referenceTests,m,n);merged=block(candidateTests,m,n)
+assert up==merged and "jpegThumbnail(image, maximumPixelSize: 4" in merged and "[4, 2]" in merged
+print("official unchanged compressor and thumbnail test",hashlib.sha256(merged.encode()).hexdigest())
