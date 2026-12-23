@@ -1,0 +1,39 @@
+name: Verify the HTML widget scroll feed on macOS
+on:
+  push:
+    branches: [verify-html-twidget-feed]
+permissions:
+  contents: read
+concurrency:
+  group: verify-html-twidget-feed
+  cancel-in-progress: true
+jobs:
+  feed:
+    if: github.repository == 'larrymandes/telegram-macos'
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Record standard runner and tested source
+        run: |
+          set -eu
+          sw_vers
+          uname -m
+          xcrun xcodebuild -version
+          xcrun swift --version
+          git show -s --format='%H %s'
+      - name: Release portable HTML bubble tests
+        env:
+          LOOM_PORTABLE: '1'
+        run: swift test --package-path packages/HTMLBubbles -c release -j 3
+      - name: Exercise actual AppKit integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f .github/ci-only/html-twidget-feed-native.sh
+          bash .github/ci-only/html-twidget-feed-native.sh
