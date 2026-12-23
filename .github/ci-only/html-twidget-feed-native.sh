@@ -15,5 +15,5 @@ for suite in MacContentWindowTests MacImageEncodingTests; do
   cp "$path" "$job/Tests/NativeFeedTests/"
   cmp "$path" "$job/Tests/NativeFeedTests/$suite.swift"
 done
-swift test --package-path "$job" --scratch-path "$RUNNER_TEMP/html-feed-native-build" -c release -j 3 -Xswiftc -enable-testing --filter 'testOwnBoundsObserverIgnoresTheEnclosingClipAndCanBeCancelled|testFrozenBitmapRetainsItsStrideScaleAndNativeImageWhenInstalled|testRealScrollAndPreviewViewOwnership' 2>&1 | tee "$RUNNER_TEMP/html-feed-native.log"
-grep -Fq 'Executed 3 tests, with 0 failures' "$RUNNER_TEMP/html-feed-native.log"
+swift test --package-path "$job" --scratch-path "$RUNNER_TEMP/html-feed-native-build" -c release -j 3 -Xswiftc -enable-testing --filter 'testOwnBoundsObserverIgnoresTheEnclosingClipAndCanBeCancelled|testFrozenBitmapRetainsItsStrideScaleAndNativeImageWhenInstalled|testRealScrollAndPreviewViewOwnership|testFeedRectanglesMatchNativeCoreGraphics' 2>&1 | tee "$RUNNER_TEMP/html-feed-native.log"
+grep -Fq 'Executed 4 tests, with 0 failures' "$RUNNER_TEMP/html-feed-native.log"

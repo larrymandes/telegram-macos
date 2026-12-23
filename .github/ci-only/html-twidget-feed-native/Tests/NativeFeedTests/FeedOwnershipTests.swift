@@ -10,6 +10,32 @@ private final class OwnedView: NSView {
 }
 
 final class FeedOwnershipTests: XCTestCase {
+    func testFeedRectanglesMatchNativeCoreGraphics() {
+        let cases: [CGRect] = [
+            .zero, .null, .infinite,
+            CGRect(x: 10, y: 120, width: 40, height: 100),
+            CGRect(x: 10, y: 260, width: 40, height: -160),
+            CGRect(x: 10, y: 260, width: -40, height: -160),
+            CGRect(x: 10, y: 80, width: 0, height: 160),
+            CGRect(x: 10, y: 80, width: 40, height: 0),
+            CGRect(origin: CGPoint(x: CGFloat.infinity, y: 80), size: CGSize(width: 40, height: 160)),
+            CGRect(origin: CGPoint(x: 10, y: CGFloat.infinity), size: CGSize(width: 40, height: 160)),
+        ]
+        for requested in cases {
+            XCTAssertEqual(HTMLTwidgetFeedWindow.slotRect(requested) == nil, requested.isEmpty,
+                           "native empty classification for \(requested)")
+            for viewport in cases {
+                let expected = max(0, viewport.minY - requested.minY, requested.maxY - viewport.maxY)
+                let rows = HTMLTwidgetFeedWindow.rows(in: requested, viewport: viewport, count: 1) { actual in
+                    XCTAssertTrue(actual == expected || (actual.isNaN && expected.isNaN),
+                                  "native inset for \(requested), \(viewport): \(actual) vs \(expected)")
+                    return NSRange(location: 0, length: 1)
+                }
+                XCTAssertEqual(rows, 0..<1)
+            }
+        }
+    }
+
     @MainActor
     func testRealScrollAndPreviewViewOwnership() {
         _ = NSApplication.shared
