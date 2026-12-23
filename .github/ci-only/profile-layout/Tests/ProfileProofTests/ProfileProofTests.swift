@@ -65,7 +65,8 @@ final class ProfileProofTests: XCTestCase {
         XCTAssertEqual(bubble.options.viewportHeight, expectsStale ? 700 : 580)
         XCTAssertEqual(bubble.options.safeArea, .init(top: expectsStale ? 5 : 32))
         XCTAssertEqual(bubble.options.contentSafeArea, expectsStale ? .init(top: 64) : .init(bottom: 24, cornerRight: 69))
-        let expected = expectsStale ? "1|700px|5px|64px|0px|0px" : "1|580px|32px|0px|24px|69px"
+        // SDK §2.19: a profile exposes no timestamp corners, even when the bubble stores one.
+        let expected = expectsStale ? "1|700px|5px|64px|0px|0px" : "1|580px|32px|0px|24px|0px"
         let js = """
         (function() { var e=document.documentElement,s=getComputedStyle(e);
         var visible=Array.from(document.querySelectorAll('p')).some(function(p){return p.textContent.trim()==='Profile geometry proof' && p.getBoundingClientRect().height>0;});
