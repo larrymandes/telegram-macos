@@ -1,6 +1,6 @@
 from pathlib import Path
 import hashlib,subprocess,sys
-job=Path(sys.argv[1]);base="64b3d7b0d0dc378e52ece0eabc3058f333dbf914"
+job=Path(sys.argv[1]);base="8f3edb4fcceb233335366c34af9931227cf059f0"
 p="packages/TelegramMedia/Sources/WallpaperMedia/WallpaperCache.swift"
 old=subprocess.check_output(["git","show",base+":"+p]).decode()
 assert hashlib.sha1(b"blob "+str(len(old.encode())).encode()+b"\0"+old.encode()).hexdigest()=="0ede79eeb5f320f4ee3760f707b4a8955148bd7f"

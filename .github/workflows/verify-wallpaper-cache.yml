@@ -16,7 +16,21 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 8
-      - name: Record actual native toolchain
-        run: sw_vers; uname -m; xcrun xcodebuild -version; xcrun swift --version
-      - name: Compare original and product media APIs using real ImageIO
-        run: bash .github/ci-only/wallpaper-native/run.sh
+      - name: Stage and compare exact merged target sources
+        timeout-minutes: 3
+        run: bash .github/ci-only/wallpaper-native/run.sh prepare
+      - name: Compile native Release tests without unrelated Loom aggregate
+        timeout-minutes: 18
+        run: bash .github/ci-only/wallpaper-native/run.sh build
+      - name: Execute six native pixel and codec cases
+        timeout-minutes: 3
+        run: bash .github/ci-only/wallpaper-native/run.sh test
+      - name: Retain phase and partial compiler logs
+        if: always()
+        timeout-minutes: 2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wallpaper-native-integrated
+          path: ${{ runner.temp }}/wallpaper-evidence
+          if-no-files-found: warn
+          retention-days: 7
