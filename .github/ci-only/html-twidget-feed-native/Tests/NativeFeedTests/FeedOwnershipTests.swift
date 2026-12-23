@@ -22,11 +22,11 @@ final class FeedOwnershipTests: XCTestCase {
             CGRect(origin: CGPoint(x: 10, y: CGFloat.infinity), size: CGSize(width: 40, height: 160)),
         ]
         for requested in cases {
-            XCTAssertEqual(HTMLTwidgetFeedWindow.slotRect(requested) == nil, requested.isEmpty,
+            XCTAssertEqual(HTMLTwidgetFeedWindow.Rect(requested).isEmpty, requested.isEmpty,
                            "native empty classification for \(requested)")
             for viewport in cases {
-                let expected = max(0, viewport.minY - requested.minY, requested.maxY - viewport.maxY)
-                let rows = HTMLTwidgetFeedWindow.rows(in: requested, viewport: viewport, count: 1) { actual in
+                let expected = Double(max(0, viewport.minY - requested.minY, requested.maxY - viewport.maxY))
+                let rows = HTMLTwidgetFeedWindow.rows(in: .init(requested), viewport: .init(viewport), count: 1) { actual in
                     XCTAssertTrue(actual == expected || (actual.isNaN && expected.isNaN),
                                   "native inset for \(requested), \(viewport): \(actual) vs \(expected)")
                     return NSRange(location: 0, length: 1)

@@ -28,10 +28,12 @@ jobs:
           xcrun swift --version
           git show -s --format='%H %s'
       - name: Release portable HTML bubble tests
+        id: portable
         env:
           LOOM_PORTABLE: '1'
         run: swift test --package-path packages/HTMLBubbles -c release -j 3
       - name: Exercise actual AppKit integration
+        if: ${{ !cancelled() && (steps.portable.outcome == 'success' || steps.portable.outcome == 'failure') }}
         shell: bash
         run: |
           set -euo pipefail
