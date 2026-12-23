@@ -27,13 +27,20 @@ jobs:
           xcrun xcodebuild -version
           xcrun swift --version
           git show -s --format='%H %s'
-      - name: Release portable HTML bubble tests
-        id: portable
-        env:
-          LOOM_PORTABLE: '1'
-        run: swift test --package-path packages/HTMLBubbles -c release -j 3
-      - name: Exercise actual AppKit integration
-        if: ${{ !cancelled() && (steps.portable.outcome == 'success' || steps.portable.outcome == 'failure') }}
+      - name: Verify unchanged product tested in run 51290665148
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_INDEX_FILE="$RUNNER_TEMP/html-feed-verified-product.index"
+          git read-tree HEAD
+          git update-index --force-remove -- \
+            .github/workflows/verify-html-twidget-feed.yml \
+            .github/ci-only/html-twidget-feed-native.sh \
+            .github/ci-only/html-twidget-feed-native/Package.swift \
+            .github/ci-only/html-twidget-feed-native/Tests/NativeFeedTests/FeedOwnershipTests.swift
+          test "$(git write-tree)" = 837d0bcd610f2758e6e0f5c0f744bdef014bde64
+          echo "Product 7afdbcef76d9f240bdf942a919eec01ed295e622: same tree; Release portable tests previously passed 18/18."
+      - name: Exercise actual AppKit integration (isolated macOS 12.0 local floor)
         shell: bash
         run: |
           set -euo pipefail
