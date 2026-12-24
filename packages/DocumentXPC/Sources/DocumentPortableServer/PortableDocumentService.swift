@@ -13,6 +13,7 @@ public enum PortableDocumentService {
         case .warmUp: return .success(Data())
         case let .text(format, lockdown) where format.isInlineMarkdown || format.sourceFormat == .html: return parse(.text(data, format, lockdown))
         case .native(.contact): return parse(.contact(data))
+        case .native(.wallpaper): return PortableDocumentWallpaper.answer(data)
         case .text, .native, .receivedPDF, .naturalPDF, .recognize, .liftSubject: return .failure(.unsupportedInput)
         }
     }
