@@ -17,6 +17,9 @@ public enum PortableDocumentService {
         case let .text(format, lockdown) where format.isInlineMarkdown || format.sourceFormat == .html: return parse(.text(data, format, lockdown))
         case .text(.preparedMarkdown, nil): return preparedMarkdown(data).map { .success($0) } ?? .failure(.malformedInput)
         case .native(.contact): return parse(.contact(data))
+        #if os(Linux)
+        case .native(.wallpaper): return PortableDocumentWallpaper.answer(data)
+        #endif
         case .native(.favicon), .native(.sizedImage): return icon(document.kind, data: data)
         case .text, .native, .receivedPDF, .naturalPDF, .recognize, .liftSubject: return .failure(.unsupportedInput)
         }
