@@ -1,0 +1,94 @@
+name: Verify shared Windows media services 2845 v2
+on:
+  push:
+    branches: [dot-win11-2845-shared-v2-b943]
+    paths: ['.github/workflows/dot-windows-2845-shared-v2.yml']
+permissions: {}
+concurrency:
+  group: verify-shared-2845-v2
+  cancel-in-progress: false
+
+jobs:
+  shared:
+    if: github.repository == 'larrymandes/telegram-macos' && github.event.repository.private == false
+    runs-on: windows-11-arm
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_LFS_SKIP_SMUDGE: '1'
+    steps:
+      - name: Confirm standard native Windows 11 ARM64 runner
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000 -or $arch -ne 'Arm64') { throw 'Incorrect OS or architecture' }
+          $os | Select-Object Caption, Version, BuildNumber
+      - name: Install Swift 6.2.3
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+          build_arch: arm64
+          cache: 'false'
+      - name: Checkout exact diagnostics tree without any secrets or app credentials
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:TELEGRAM_API_HASH -or $env:TELEGRAM_API_ID) { throw 'Expected no Telegram credentials' }
+          $swift = (swift --version) -join " "
+          if ($swift -notmatch 'Swift version 6[.]2[.]3\b' -or $swift -notmatch 'aarch64-[a-z]+-windows-msvc') { throw 'Incorrect native Swift version or architecture' }
+          Write-Host $swift
+          $src = Join-Path ([IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)) 'tg2845shared'
+          "TG_SRC=$src" >> $env:GITHUB_ENV
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+          git init $src
+          git -C $src remote add origin "https://github.com/$env:GITHUB_REPOSITORY.git"
+          git -C $src fetch --no-tags --filter=blob:none --depth=3 origin $env:GITHUB_SHA
+          git -C $src sparse-checkout init --cone
+          git -C $src sparse-checkout set --skip-checks packages/PlatformServices packages/TelegramMedia packages/SwiftMath tools .github/workflows
+          git -C $src checkout --detach FETCH_HEAD
+          if ((git -C $src rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Wrong diagnostics revision' }
+          git -C $src merge-base --is-ancestor 'b94392aac81d039c426a3221a7d163cf6edeb753' HEAD
+          Set-Location $src
+          Write-Host 'Product payload SHA256 2e0cbaeaadccd440fc88de203478e80288ffa16ce7f53191bc42e1238f3a1a5f'
+          $hashes = @{
+            'packages/PlatformServices/Sources/PlatformServices/HeadlessPlatform.swift' = '7853299cd1cf98e90848b0204c89e2038cfde63bfc508c6477b6837b115267c5'
+            'packages/PlatformServices/Sources/PlatformServices/Platform.swift' = 'fdda970f093843c01e027493d0c90b0743843ff1ca8c27c4b0ce801e3e743d1a'
+            'packages/PlatformServices/Sources/PlatformWindows/WindowsMediaControls.swift' = 'ee5f40ed2011fbb66bd5982ba7fd0525e8c806114b08d10dd29a49225c207258'
+            'packages/PlatformServices/Tests/PlatformWindowsTests/WindowsMediaControlsTests.swift' = '842f367dfc088cc745715b109fd49dc4d0332231958eeff7d6a9d15593392892'
+            'packages/TelegramMedia/Package.swift' = '21a774161b0f4e77d94bab20b24ebf6251d6578dc32e1fc834e94008ba754b12'
+            'packages/TelegramMedia/Tests/TelegramMediaTests/AudioPlayerCore/WindowsPlaybackOwnerTests.swift' = 'aab0d28fca064f3f814071d68fa1510871bb1c87271149e95e4c3d26aff28a65'
+          }
+          foreach ($entry in $hashes.GetEnumerator()) {
+            if ((Get-FileHash -LiteralPath $entry.Key -Algorithm SHA256).Hash -ne $entry.Value) { throw "Incorrect bytes: $($entry.Key)" }
+            Write-Host "$($entry.Key) $($entry.Value)"
+          }
+          if ((git hash-object 'packages/SwiftMath/Sources/SwiftMath/Resources/latinmodern-math.otf') -ne 'a7347598ae95228996976d803c0bfef2d5f3e37b') { throw 'Wrong source font fixture' }
+          $changed = @(git diff --name-only 'b94392aac81d039c426a3221a7d163cf6edeb753' HEAD)
+          $expected = @($hashes.Keys) + '.github/workflows/dot-windows-2845-shared-v2.yml' + '.github/workflows/dot-windows-2845-shared-v2-overlay.patch'
+          if (Compare-Object ($changed | Sort-Object) ($expected | Sort-Object)) { throw 'Unexpected changes in diagnostic tree' }
+      - name: Apply hash-pinned diagnostic-only Swift manifest typechecker workaround
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location $env:TG_SRC
+          $overlay = '.github/workflows/dot-windows-2845-shared-v2-overlay.patch'
+          if ((Get-FileHash -LiteralPath $overlay -Algorithm SHA256).Hash -ne '909203b2fc110a80fe6871e6e23f5e282646676dc70c8d119fc4d319639c0a54') { throw 'Incorrect diagnostic overlay' }
+          git apply --check $overlay
+          git apply $overlay
+          if ((Get-FileHash -LiteralPath 'packages/TelegramMedia/Package.swift' -Algorithm SHA256).Hash -ne '04fc0c83ffdfbd49aaace1bfb0cd58f809a58b698d8d16e90b11c40e5899c944') { throw 'Wrong diagnostic manifest bytes' }
+          Write-Host 'Applied nonfunctional typed engineTargets refactor only in runner workspace, not product commit.'
+      - name: Run existing official portable suite runner through shared package entry points
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location $env:TG_SRC
+          python -B tools/test-linux-parsers PlatformWindowsTests MediaPlaybackControlsTests
+          if ($LASTEXITCODE -ne 0) { throw 'Shared package regressions failed' }
+      - name: Report scope
+        run: |
+          'Native Windows 11 ARM64 XCTest run with real shared WindowsMediaControls and MediaPlaybackControlCenter, deterministic fake native transports. This is not a full app launch, physical media key, native DPAPI, actual sleep/wake or network-change acceptance result.' >> $env:GITHUB_STEP_SUMMARY

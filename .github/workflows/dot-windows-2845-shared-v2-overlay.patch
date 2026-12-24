@@ -1,0 +1,28 @@
+diff --git a/packages/TelegramMedia/Package.swift b/packages/TelegramMedia/Package.swift
+--- a/packages/TelegramMedia/Package.swift
++++ b/packages/TelegramMedia/Package.swift
+@@ -101,6 +101,12 @@
+ let engine = Context.environment["TELEGRAM_ENGINE"] ?? ""
+ let engineModules: [Target.Dependency] = ["Postbox", "TelegramCore"].map { .product(name: $0, package: "TelegramEngine") }
+ let signals: Target.Dependency = .product(name: "SwiftSignalKit", package: "TelegramEngine")
++let engineTargets: [Target] = engine.isEmpty ? [] : [
++    .target(name: "InlineResultRules", dependencies: engineModules + [.product(name: "IdentifiedEquatable", package: "Strings")], path: "InlineResultRules"),
++    .testTarget(name: "InlineResultRulesTests", dependencies: ["InlineResultRules"] + engineModules),
++    .target(name: "VideoTrimming", dependencies: ["VideoTrimCore", platform, signals] + loom, path: "VideoTrimming"),
++    .testTarget(name: "VideoTrimmingTests", dependencies: ["VideoTrimming", signals] + loom),
++]
+ package = Package(
+     name: "TelegramMedia",
+     products: [
+@@ -120,10 +126,5 @@
+                     path: "Tests/TelegramMediaTests/AudioPlayerCore",
+                     exclude: ["AudioMetadataAndArtworkTests.swift", "ChunkPlayerIntegrationTests.swift"],
+                     sources: ["MediaPlaybackControlCenterTests.swift", "WindowsPlaybackOwnerTests.swift"], swiftSettings: [.define("LOOM_PORTABLE")]),
+-    ] + (engine.isEmpty ? [] : [
+-        .target(name: "InlineResultRules", dependencies: engineModules + [.product(name: "IdentifiedEquatable", package: "Strings")], path: "InlineResultRules"),
+-        .testTarget(name: "InlineResultRulesTests", dependencies: ["InlineResultRules"] + engineModules),
+-        .target(name: "VideoTrimming", dependencies: ["VideoTrimCore", platform, signals] + loom, path: "VideoTrimming"),
+-        .testTarget(name: "VideoTrimmingTests", dependencies: ["VideoTrimming", signals] + loom),
+-    ]))
++    ] + engineTargets)
+ }
