@@ -1,0 +1,128 @@
+name: Windows 11 call capture Settings wiring (diagnostic)
+on:
+  push:
+    branches: [dot-win11-2845-capture-privacy-97e85d2]
+    paths: ['.github/workflows/dot-win11-2845-capture-privacy.yml']
+permissions: {}
+concurrency:
+  group: dot-win11-2845-capture-privacy
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'larrymandes/telegram-macos' && github.event.repository.private == false
+    runs-on: windows-11-arm
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_LFS_SKIP_SMUDGE: '1'
+    steps:
+      - name: Confirm standard Windows 11 ARM64 hosted runner
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000 -or [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') { throw 'Expected native Windows 11 ARM64' }
+          $os | Select-Object Caption, Version, BuildNumber
+      - name: Install pinned Swift 6.2.3
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+          build_arch: arm64
+          cache: 'false'
+      - name: Stage hash-checked test material, with no secrets
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ver = (swift --version) -join ' '
+          if ($ver -notmatch 'Swift version 6[.]2[.]3\b' -or $ver -notmatch 'aarch64-[a-z]+-windows-msvc') { throw "Unexpected toolchain: $ver" }
+          Write-Host $ver
+          $t = Join-Path ([IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)) 'capture2845'
+          if (Test-Path $t) { throw 'Refusing to overwrite an existing workspace' }
+          New-Item $t -ItemType Directory | Out-Null
+          "TG_CAPTURE_ROOT=$t" >> $env:GITHUB_ENV
+          function Write-Verified($name, $encoded, $expected) {
+            $path = Join-Path $t $name
+            [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($encoded))
+            if ((Get-FileHash $path -Algorithm SHA256).Hash -ne $expected) { throw "Payload mismatch: $name" }
+          }
+          Write-Verified 'capture-privacy.patch' 'ZGlmZiAtLWdpdCBhL3BhY2thZ2VzL1BsYXRmb3JtTWFjL1NvdXJjZXMvUGxhdGZvcm1NYWMvTWFjV29ya3NwYWNlLnN3aWZ0IGIvcGFja2FnZXMvUGxhdGZvcm1NYWMvU291cmNlcy9QbGF0Zm9ybU1hYy9NYWNXb3Jrc3BhY2Uuc3dpZnQKaW5kZXggNjgxZWEwMC4uZGU0NWE0ZSAxMDA2NDQKLS0tIGEvcGFja2FnZXMvUGxhdGZvcm1NYWMvU291cmNlcy9QbGF0Zm9ybU1hYy9NYWNXb3Jrc3BhY2Uuc3dpZnQKKysrIGIvcGFja2FnZXMvUGxhdGZvcm1NYWMvU291cmNlcy9QbGF0Zm9ybU1hYy9NYWNXb3Jrc3BhY2Uuc3dpZnQKQEAgLTUwLDYgKzUwLDE2IEBAIGZpbmFsIGNsYXNzIE1hY1dvcmtzcGFjZTogUGxhdGZvcm1Xb3Jrc3BhY2UsIFBsYXRmb3JtQWNjZXNzaWJpbGl0eSB7CiAgICAgcHJpdmF0ZSB2YXIgd29ya3NwYWNlOiBOU1dvcmtzcGFjZSB7IE5TV29ya3NwYWNlLnNoYXJlZCB9CiAgICAgbGF6eSB2YXIgZGlzdHJpYnV0ZWQ6IE5vdGlmaWNhdGlvbkNlbnRlciA9IERpc3RyaWJ1dGVkTm90aWZpY2F0aW9uQ2VudGVyLmRlZmF1bHQoKQogICAgIGZ1bmMgb3BlbihfIHVybDogVVJMKSAtPiBCb29sIHsgd29ya3NwYWNlLm9wZW4odXJsKSB9CisgICAgQGRpc2NhcmRhYmxlUmVzdWx0IGZ1bmMgb3BlbkNhcHR1cmVQcml2YWN5U2V0dGluZ3MoZm9yIGRldmljZTogUGxhdGZvcm1DYXB0dXJlRGV2aWNlKSAtPiBCb29sIHsKKyAgICAgICAgbGV0IHBhbmU6IFN0cmluZworICAgICAgICBzd2l0Y2ggZGV2aWNlIHsKKyAgICAgICAgY2FzZSAuYXVkaW86IHBhbmUgPSAiUHJpdmFjeV9NaWNyb3Bob25lIgorICAgICAgICBjYXNlIC52aWRlbzogcGFuZSA9ICJQcml2YWN5X0NhbWVyYSIKKyAgICAgICAgfQorICAgICAgICBndWFyZCBsZXQgdXJsID0gVVJMKHN0cmluZzogIngtYXBwbGUuc3lzdGVtcHJlZmVyZW5jZXM6Y29tLmFwcGxlLnByZWZlcmVuY2Uuc2VjdXJpdHk/XChwYW5lKSIpIGVsc2UgeyByZXR1cm4gZmFsc2UgfQorICAgICAgICByZXR1cm4gd29ya3NwYWNlLm9wZW4odXJsKQorICAgIH0KKwogICAgIGZ1bmMgb3BlbihfIHVybHM6IFtVUkxdLCB3aXRoQXBwbGljYXRpb25BdCBhcHBsaWNhdGlvbjogVVJMKSB7CiAgICAgICAgIGlmICNhdmFpbGFibGUobWFjT1MgMTAuMTUsICopIHsKICAgICAgICAgICAgIHdvcmtzcGFjZS5vcGVuKHVybHMsIHdpdGhBcHBsaWNhdGlvbkF0OiBhcHBsaWNhdGlvbiwgY29uZmlndXJhdGlvbjogTlNXb3Jrc3BhY2UuT3BlbkNvbmZpZ3VyYXRpb24oKSwgY29tcGxldGlvbkhhbmRsZXI6IG5pbCkKZGlmZiAtLWdpdCBhL3BhY2thZ2VzL1BsYXRmb3JtU2VydmljZXMvU291cmNlcy9QbGF0Zm9ybVNlcnZpY2VzL1BsYXRmb3JtV29ya3NwYWNlLnN3aWZ0IGIvcGFja2FnZXMvUGxhdGZvcm1TZXJ2aWNlcy9Tb3VyY2VzL1BsYXRmb3JtU2VydmljZXMvUGxhdGZvcm1Xb3Jrc3BhY2Uuc3dpZnQKaW5kZXggYmQ4ZDQyNS4uYWI5ZDFiYSAxMDA2NDQKLS0tIGEvcGFja2FnZXMvUGxhdGZvcm1TZXJ2aWNlcy9Tb3VyY2VzL1BsYXRmb3JtU2VydmljZXMvUGxhdGZvcm1Xb3Jrc3BhY2Uuc3dpZnQKKysrIGIvcGFja2FnZXMvUGxhdGZvcm1TZXJ2aWNlcy9Tb3VyY2VzL1BsYXRmb3JtU2VydmljZXMvUGxhdGZvcm1Xb3Jrc3BhY2Uuc3dpZnQKQEAgLTM0LDYgKzM0LDcgQEAgcHVibGljIHByb3RvY29sIFBsYXRmb3JtV29ya3NwYWNlOiBBbnlPYmplY3QgewogICAgIGZ1bmMgcnVubmluZ0FwcGxpY2F0aW9ucyh3aXRoQnVuZGxlSWRlbnRpZmllciBidW5kbGVJZGVudGlmaWVyOiBTdHJpbmcpIC0+IFtQbGF0Zm9ybVJ1bm5pbmdBcHBsaWNhdGlvbl0KICAgICBmdW5jIG9ic2VydmVSdW5uaW5nQXBwbGljYXRpb25zKHdpdGhCdW5kbGVJZGVudGlmaWVyIGJ1bmRsZUlkZW50aWZpZXI6IFN0cmluZywgXyBoYW5kbGVyOiBAZXNjYXBpbmcgKCkgLT4gVm9pZCkgLT4gUGxhdGZvcm1PYnNlcnZhdGlvbgogICAgIEBkaXNjYXJkYWJsZVJlc3VsdCBmdW5jIG9wZW4oXyB1cmw6IFVSTCkgLT4gQm9vbAorICAgIEBkaXNjYXJkYWJsZVJlc3VsdCBmdW5jIG9wZW5DYXB0dXJlUHJpdmFjeVNldHRpbmdzKGZvciBkZXZpY2U6IFBsYXRmb3JtQ2FwdHVyZURldmljZSkgLT4gQm9vbAogICAgIGZ1bmMgb3BlbihfIHVybHM6IFtVUkxdLCB3aXRoQXBwbGljYXRpb25BdCBhcHBsaWNhdGlvbjogVVJMKQogICAgIEBkaXNjYXJkYWJsZVJlc3VsdCBmdW5jIG9wZW5GaWxlKF8gcGF0aDogU3RyaW5nKSAtPiBCb29sCiAgICAgZnVuYyBzZXRJY29uKF8gaW1hZ2U6IFBsYXRmb3JtQXBwbGljYXRpb25JY29uPywgZm9yRmlsZSBwYXRoOiBTdHJpbmcpIC0+IEJvb2wKQEAgLTU1LDYgKzU2LDcgQEAgcHVibGljIHByb3RvY29sIFBsYXRmb3JtV29ya3NwYWNlOiBBbnlPYmplY3QgewogfQogCiBwdWJsaWMgZXh0ZW5zaW9uIFBsYXRmb3JtV29ya3NwYWNlIHsKKyAgICBAZGlzY2FyZGFibGVSZXN1bHQgZnVuYyBvcGVuQ2FwdHVyZVByaXZhY3lTZXR0aW5ncyhmb3IgZGV2aWNlOiBQbGF0Zm9ybUNhcHR1cmVEZXZpY2UpIC0+IEJvb2wgeyBmYWxzZSB9CiAgICAgdmFyIGlzU2NyZWVuTG9ja2VkOiBCb29sPyB7IG5pbCB9CiAgICAgZnVuYyBydW5uaW5nQXBwbGljYXRpb25zKHdpdGhCdW5kbGVJZGVudGlmaWVyIGJ1bmRsZUlkZW50aWZpZXI6IFN0cmluZykgLT4gW1BsYXRmb3JtUnVubmluZ0FwcGxpY2F0aW9uXSB7IFtdIH0KICAgICBmdW5jIG9ic2VydmVSdW5uaW5nQXBwbGljYXRpb25zKHdpdGhCdW5kbGVJZGVudGlmaWVyIGJ1bmRsZUlkZW50aWZpZXI6IFN0cmluZywgXyBoYW5kbGVyOiBAZXNjYXBpbmcgKCkgLT4gVm9pZCkgLT4gUGxhdGZvcm1PYnNlcnZhdGlvbiB7IFBsYXRmb3JtQmxvY2tPYnNlcnZhdGlvbih7fSkgfQpkaWZmIC0tZ2l0IGEvcGFja2FnZXMvUGxhdGZvcm1TZXJ2aWNlcy9Tb3VyY2VzL1BsYXRmb3JtV2luZG93cy9XaW5kb3dzV29ya3NwYWNlLnN3aWZ0IGIvcGFja2FnZXMvUGxhdGZvcm1TZXJ2aWNlcy9Tb3VyY2VzL1BsYXRmb3JtV2luZG93cy9XaW5kb3dzV29ya3NwYWNlLnN3aWZ0CmluZGV4IDE5N2VjMTMuLjFmMjAwNWMgMTAwNjQ0Ci0tLSBhL3BhY2thZ2VzL1BsYXRmb3JtU2VydmljZXMvU291cmNlcy9QbGF0Zm9ybVdpbmRvd3MvV2luZG93c1dvcmtzcGFjZS5zd2lmdAorKysgYi9wYWNrYWdlcy9QbGF0Zm9ybVNlcnZpY2VzL1NvdXJjZXMvUGxhdGZvcm1XaW5kb3dzL1dpbmRvd3NXb3Jrc3BhY2Uuc3dpZnQKQEAgLTU2LDYgKzU2LDE0IEBAIHB1YmxpYyBmaW5hbCBjbGFzcyBXaW5kb3dzV29ya3NwYWNlOiBQbGF0Zm9ybVdvcmtzcGFjZSB7CiAgICAgICAgIHJldHVybiBzaGVsbC5vcGVuVVJJKHVyaSkKICAgICB9CiAKKyAgICBAZGlzY2FyZGFibGVSZXN1bHQKKyAgICBwdWJsaWMgZnVuYyBvcGVuQ2FwdHVyZVByaXZhY3lTZXR0aW5ncyhmb3IgZGV2aWNlOiBQbGF0Zm9ybUNhcHR1cmVEZXZpY2UpIC0+IEJvb2wgeworICAgICAgICBzd2l0Y2ggZGV2aWNlIHsKKyAgICAgICAgY2FzZSAuYXVkaW86IHJldHVybiBzaGVsbC5vcGVuVVJJKCJtcy1zZXR0aW5nczpwcml2YWN5LW1pY3JvcGhvbmUiKQorICAgICAgICBjYXNlIC52aWRlbzogcmV0dXJuIHNoZWxsLm9wZW5VUkkoIm1zLXNldHRpbmdzOnByaXZhY3ktd2ViY2FtIikKKyAgICAgICAgfQorICAgIH0KKwogICAgIHB1YmxpYyBmdW5jIG9wZW4oXyB1cmxzOiBbVVJMXSwgd2l0aEFwcGxpY2F0aW9uQXQgYXBwbGljYXRpb246IFVSTCkgewogICAgICAgICBpZiBhcHBsaWNhdGlvbi5zY2hlbWU/Lmxvd2VyY2FzZWQoKSA9PSBXaW5kb3dzQnJvd3Nlci5zY2hlbWUgewogICAgICAgICAgICAgZ3VhcmQgbGV0IGJ1cyA9IHNoZWxsIGFzPyBXaW5kb3dzQnJvd3NlclNoZWxsLApkaWZmIC0tZ2l0IGEvcGFja2FnZXMvUGxhdGZvcm1TZXJ2aWNlcy9UZXN0cy9QbGF0Zm9ybVdpbmRvd3NUZXN0cy9XaW5kb3dzV29ya3NwYWNlVGVzdHMuc3dpZnQgYi9wYWNrYWdlcy9QbGF0Zm9ybVNlcnZpY2VzL1Rlc3RzL1BsYXRmb3JtV2luZG93c1Rlc3RzL1dpbmRvd3NXb3Jrc3BhY2VUZXN0cy5zd2lmdAppbmRleCBiOWYxZDMzLi4wZjNkODMyIDEwMDY0NAotLS0gYS9wYWNrYWdlcy9QbGF0Zm9ybVNlcnZpY2VzL1Rlc3RzL1BsYXRmb3JtV2luZG93c1Rlc3RzL1dpbmRvd3NXb3Jrc3BhY2VUZXN0cy5zd2lmdAorKysgYi9wYWNrYWdlcy9QbGF0Zm9ybVNlcnZpY2VzL1Rlc3RzL1BsYXRmb3JtV2luZG93c1Rlc3RzL1dpbmRvd3NXb3Jrc3BhY2VUZXN0cy5zd2lmdApAQCAtNiw2ICs2LDIzIEBAIGltcG9ydCBYQ1Rlc3QKIGZpbmFsIGNsYXNzIFdpbmRvd3NXb3Jrc3BhY2VUZXN0czogWENUZXN0Q2FzZSB7CiAgICAgcHJpdmF0ZSBsZXQgc2hlbGwgPSBGYWtlU2hlbGxCdXMoKQogCisgICAgZnVuYyB0ZXN0Q2FwdHVyZVNldHRpbmdzVXNlRWFjaERldmljZXNXaW5kb3dzUGFnZSgpIHsKKyAgICAgICAgbGV0IHNlcnZpY2U6IFBsYXRmb3JtV29ya3NwYWNlID0gd29ya3NwYWNlCisgICAgICAgIFhDVEFzc2VydFRydWUoc2VydmljZS5vcGVuQ2FwdHVyZVByaXZhY3lTZXR0aW5ncyhmb3I6IC5hdWRpbykpCisgICAgICAgIFhDVEFzc2VydFRydWUoc2VydmljZS5vcGVuQ2FwdHVyZVByaXZhY3lTZXR0aW5ncyhmb3I6IC52aWRlbykpCisgICAgICAgIFhDVEFzc2VydEVxdWFsKHNoZWxsLmxpbmtzLCBbIm1zLXNldHRpbmdzOnByaXZhY3ktbWljcm9waG9uZSIsICJtcy1zZXR0aW5nczpwcml2YWN5LXdlYmNhbSJdKQorICAgICAgICBYQ1RBc3NlcnRUcnVlKHNoZWxsLmZpbGVzLmlzRW1wdHkpCisgICAgfQorCisgICAgZnVuYyB0ZXN0Q2FwdHVyZVNldHRpbmdzUmVwb3J0U2hlbGxGYWlsdXJlV2l0aG91dENoYW5naW5nT3JkaW5hcnlMaW5rSGFuZGxpbmcoKSB0aHJvd3MgeworICAgICAgICBzaGVsbC5hY2NlcHQgPSBmYWxzZQorICAgICAgICBYQ1RBc3NlcnRGYWxzZSh3b3Jrc3BhY2Uub3BlbkNhcHR1cmVQcml2YWN5U2V0dGluZ3MoZm9yOiAuYXVkaW8pKQorICAgICAgICBzaGVsbC5hY2NlcHQgPSB0cnVlCisgICAgICAgIFhDVEFzc2VydEZhbHNlKHdvcmtzcGFjZS5vcGVuKHRyeSBYQ1RVbndyYXAoVVJMKHN0cmluZzogIm1zLXNldHRpbmdzOnByaXZhY3ktbWljcm9waG9uZSIpKSkpCisgICAgICAgIFhDVEFzc2VydEVxdWFsKHNoZWxsLmxpbmtzLCBbIm1zLXNldHRpbmdzOnByaXZhY3ktbWljcm9waG9uZSJdKQorICAgICAgICBYQ1RBc3NlcnRGYWxzZShiYXNlLm9wZW5DYXB0dXJlUHJpdmFjeVNldHRpbmdzKGZvcjogLnZpZGVvKSkKKyAgICB9CisKICAgICBmdW5jIHRlc3RSZXZlYWxLZWVwc0Rpc3RpbmN0VW5pY29kZVNwZWxsaW5nc09mRmlsZXNBbmRGb2xkZXJzKCkgdGhyb3dzIHsKICAgICAgICAgbGV0IHBhdGhzID0gWyJDOlxcZG9jc1xcXHV7ZTl9LnR4dCIsICJDOlxcZG9jc1xcZVx1ezMwMX0udHh0IiwKICAgICAgICAgICAgICAgICAgICAgICJDOlxcXHV7ZTl9XFxhLnR4dCIsICJDOlxcZVx1ezMwMX1cXGIudHh0Il0KZGlmZiAtLWdpdCBhL3BhY2thZ2VzL1RlbGVncmFtVXRpbHMvU291cmNlcy9UZWxlZ3JhbVV0aWxzL1N5c3RlbVBlcm1pc3Npb25zLnN3aWZ0IGIvcGFja2FnZXMvVGVsZWdyYW1VdGlscy9Tb3VyY2VzL1RlbGVncmFtVXRpbHMvU3lzdGVtUGVybWlzc2lvbnMuc3dpZnQKaW5kZXggMDY3M2YxZi4uZjEzYmE2YiAxMDA2NDQKLS0tIGEvcGFja2FnZXMvVGVsZWdyYW1VdGlscy9Tb3VyY2VzL1RlbGVncmFtVXRpbHMvU3lzdGVtUGVybWlzc2lvbnMuc3dpZnQKKysrIGIvcGFja2FnZXMvVGVsZWdyYW1VdGlscy9Tb3VyY2VzL1RlbGVncmFtVXRpbHMvU3lzdGVtUGVybWlzc2lvbnMuc3dpZnQKQEAgLTMyLDEyICszMiwxNiBAQCBwdWJsaWMgZW51bSBTeXN0ZW1TZXR0aW5nc0NhdGVnb3J5IDogU3RyaW5nIHsKIAogcHVibGljIGZ1bmMgb3BlblN5c3RlbVNldHRpbmdzKF8gY2F0ZWdvcnk6IFN5c3RlbVNldHRpbmdzQ2F0ZWdvcnkpIHsKICAgICBzd2l0Y2ggY2F0ZWdvcnkgeworICAgIGNhc2UgLm1pY3JvcGhvbmU6CisgICAgICAgIFBsYXRmb3JtLmN1cnJlbnQud29ya3NwYWNlLm9wZW5DYXB0dXJlUHJpdmFjeVNldHRpbmdzKGZvcjogLmF1ZGlvKQorICAgIGNhc2UgLmNhbWVyYToKKyAgICAgICAgUGxhdGZvcm0uY3VycmVudC53b3Jrc3BhY2Uub3BlbkNhcHR1cmVQcml2YWN5U2V0dGluZ3MoZm9yOiAudmlkZW8pCiAgICAgY2FzZSAuc3RvcmFnZToKICAgICAgICAgUGxhdGZvcm0uY3VycmVudC53b3Jrc3BhY2UubGF1bmNoQXBwbGljYXRpb24oYXQ6IFVSTChmaWxlVVJMV2l0aFBhdGg6ICIvU3lzdGVtL0FwcGxpY2F0aW9ucy9VdGlsaXRpZXMvU3lzdGVtIEluZm9ybWF0aW9uLmFwcCIpLCBhY3RpdmF0ZXM6IHRydWUsIGFkZHNUb1JlY2VudEl0ZW1zOiB0cnVlKQogICAgIGNhc2UgLmlucHV0TW9uaXRvcmluZzoKICAgICAgICAgZ3VhcmQgI2F2YWlsYWJsZShtYWNPUyAxMC4xNSwgKikgZWxzZSB7IHJldHVybiBvcGVuU3lzdGVtU2V0dGluZ3MoLmFjY2Vzc2liaWxpdHkpIH0KICAgICAgICAgZmFsbHRocm91Z2gKLSAgICBjYXNlIC5taWNyb3Bob25lLCAuY2FtZXJhLCAuc2hhcmluZywgLnNwZWVjaFJlY29nbml0aW9uLCAuYWNjZXNzaWJpbGl0eToKKyAgICBjYXNlIC5zaGFyaW5nLCAuc3BlZWNoUmVjb2duaXRpb24sIC5hY2Nlc3NpYmlsaXR5OgogICAgICAgICBpZiBsZXQgdXJsID0gVVJMKHN0cmluZzogIngtYXBwbGUuc3lzdGVtcHJlZmVyZW5jZXM6Y29tLmFwcGxlLnByZWZlcmVuY2Uuc2VjdXJpdHk/XChjYXRlZ29yeS5yYXdWYWx1ZSkiKSB7CiAgICAgICAgICAgICBQbGF0Zm9ybS5jdXJyZW50LndvcmtzcGFjZS5vcGVuKHVybCkKICAgICAgICAgfQo=' '79779577f03adf1856ea966bde737ce9dc495f926a63835a8bcd8c694c7880ef'
+          Write-Verified 'add-private-probe.py' 'ZnJvbSBwYXRobGliIGltcG9ydCBQYXRoCmltcG9ydCBzeXMKcm9vdD1QYXRoKHN5cy5hcmd2WzFdKQpwPXJvb3QvJ3BhY2thZ2VzJwp0PXAvJ1BsYXRmb3JtU2VydmljZXMvVGVzdHMvUGxhdGZvcm1XaW5kb3dzVGVzdHMvV2luZG93c1dvcmtzcGFjZVRlc3RzLnN3aWZ0JwpzPXQucmVhZF90ZXh0KCkKcHJvYmU9KFBhdGgoX19maWxlX18pLnBhcmVudC8ncHJvYmUtbWV0aG9kLnR4dCcpLnJlYWRfdGV4dCgpCmlmIHByb2JlIG5vdCBpbiBzOgogICAgdGFnPScgICAgcHJpdmF0ZSBsZXQgc2hlbGwgPSBGYWtlU2hlbGxCdXMoKVxuJwogICAgYXNzZXJ0IHMuY291bnQodGFnKT09MQogICAgdC53cml0ZV90ZXh0KHMucmVwbGFjZSh0YWcsdGFnKydcbicrcHJvYmUpKQpzcmM9KHAvJ1RlbGVncmFtVXRpbHMvU291cmNlcy9UZWxlZ3JhbVV0aWxzL1N5c3RlbVBlcm1pc3Npb25zLnN3aWZ0JykucmVhZF90ZXh0KCkKdC53aXRoX25hbWUoJ0xvY2FsQXBwQ2FwdHVyZVByb2JlLnN3aWZ0Jykud3JpdGVfdGV4dCgnaW1wb3J0IEZvdW5kYXRpb25cbmltcG9ydCBQbGF0Zm9ybVNlcnZpY2VzXG4nK3NyY1tzcmMuaW5kZXgoJ3B1YmxpYyBlbnVtIFN5c3RlbVNldHRpbmdzQ2F0ZWdvcnknKTpdKQo=' '2d87e376009af596204b1d7920eef5a6d60d71a513c59e8bdab5ec6c3715e963'
+          Write-Verified 'probe-method.txt' 'ICAgIGZ1bmMgdGVzdFByaXZhdGVSZWFsQ2FsbHNTZXR0aW5nc0FjdGlvblJvdXRlc0JvdGhDYXB0dXJlRGV2aWNlcygpIHsKICAgICAgICBsZXQgc2F2ZWQgPSBQbGF0Zm9ybS5jdXJyZW50CiAgICAgICAgZGVmZXIgeyBQbGF0Zm9ybS5pbnN0YWxsKHNhdmVkKSB9CiAgICAgICAgUGxhdGZvcm0uaW5zdGFsbChQbGF0Zm9ybS5oZWFkbGVzcyh3b3Jrc3BhY2U6IHdvcmtzcGFjZSkpCiAgICAgICAgb3BlblN5c3RlbVNldHRpbmdzKC5taWNyb3Bob25lKQogICAgICAgIFhDVEFzc2VydEVxdWFsKHNoZWxsLmxpbmtzLCBbIm1zLXNldHRpbmdzOnByaXZhY3ktbWljcm9waG9uZSJdKQogICAgICAgIG9wZW5TeXN0ZW1TZXR0aW5ncyguY2FtZXJhKQogICAgICAgIFhDVEFzc2VydEVxdWFsKHNoZWxsLmxpbmtzLCBbIm1zLXNldHRpbmdzOnByaXZhY3ktbWljcm9waG9uZSIsICJtcy1zZXR0aW5nczpwcml2YWN5LXdlYmNhbSJdKQogICAgfQoK' '4f10ed770ea0a7018b07ab5e522f1aa6ebfd7a09607f281e6254071102a294c1'
+          Write-Verified 'windows-resolver.ps1' 'IyBXaW5kb3dzIFBvd2VyU2hlbGwgNS4xLCBzdGFuZGFyZCBXaW5kb3dzIDExIHJ1bm5lci4gVGhpcyBvbmx5IHF1ZXJpZXMgc3VwcG9ydC4KIyBObyBTZXR0aW5ncyBVSSBpcyBvcGVuZWQgYW5kIG5vIHBlcm1pc3Npb25zIG9yIGRlZmF1bHRzIGFyZSBjaGFuZ2VkLgokRXJyb3JBY3Rpb25QcmVmZXJlbmNlID0gJ1N0b3AnCkFkZC1UeXBlIC1Bc3NlbWJseU5hbWUgU3lzdGVtLlJ1bnRpbWUuV2luZG93c1J1bnRpbWUKJGxhdW5jaGVyID0gW1dpbmRvd3MuU3lzdGVtLkxhdW5jaGVyLFdpbmRvd3MuU3lzdGVtLENvbnRlbnRUeXBlPVdpbmRvd3NSdW50aW1lXQoka2luZCA9IFtXaW5kb3dzLlN5c3RlbS5MYXVuY2hRdWVyeVN1cHBvcnRUeXBlLFdpbmRvd3MuU3lzdGVtLENvbnRlbnRUeXBlPVdpbmRvd3NSdW50aW1lXTo6VXJpCiRzdGF0dXNUeXBlID0gW1dpbmRvd3MuU3lzdGVtLkxhdW5jaFF1ZXJ5U3VwcG9ydFN0YXR1cyxXaW5kb3dzLlN5c3RlbSxDb250ZW50VHlwZT1XaW5kb3dzUnVudGltZV0KJGFzVGFzayA9IFtTeXN0ZW0uV2luZG93c1J1bnRpbWVTeXN0ZW1FeHRlbnNpb25zXS5HZXRNZXRob2RzKCkgfCBXaGVyZS1PYmplY3QgewogICAgJF8uTmFtZSAtZXEgJ0FzVGFzaycgLWFuZCAkXy5Jc0dlbmVyaWNNZXRob2REZWZpbml0aW9uIC1hbmQKICAgICRfLkdldFBhcmFtZXRlcnMoKS5MZW5ndGggLWVxIDEgLWFuZCAkXy5HZXRQYXJhbWV0ZXJzKClbMF0uUGFyYW1ldGVyVHlwZS5OYW1lIC1lcSAnSUFzeW5jT3BlcmF0aW9uYDEnCn0KaWYgKEAoJGFzVGFzaykuQ291bnQgLW5lIDEpIHsgdGhyb3cgJ1dpblJUIGFzeW5jIGJyaWRnZSBtaXNzaW5nOyBubyByZXNvbHZlciByZXN1bHQuJyB9CmZvcmVhY2ggKCRuYW1lIGluIEAoJ21zLXNldHRpbmdzOnByaXZhY3ktbWljcm9waG9uZScsJ21zLXNldHRpbmdzOnByaXZhY3ktd2ViY2FtJykpIHsKICAgICRvcGVyYXRpb24gPSAkbGF1bmNoZXI6OlF1ZXJ5VXJpU3VwcG9ydEFzeW5jKFt1cmldJG5hbWUsICRraW5kKQogICAgJHRhc2sgPSAkYXNUYXNrLk1ha2VHZW5lcmljTWV0aG9kKCRzdGF0dXNUeXBlKS5JbnZva2UoJG51bGwsIEAoJG9wZXJhdGlvbikpCiAgICBpZiAoLW5vdCAkdGFzay5XYWl0KDE1MDAwKSkgeyB0aHJvdyAiUmVzb2x2ZXIgdGltZWQgb3V0OiAkbmFtZSIgfQogICAgJHJlc3VsdCA9ICR0YXNrLlJlc3VsdC5Ub1N0cmluZygpCiAgICBXcml0ZS1PdXRwdXQgIiRuYW1lIDogJHJlc3VsdCIKICAgIGlmICgkcmVzdWx0IC1uZSAnQXZhaWxhYmxlJykgeyB0aHJvdyAiSGFuZGxlciB3YXMgbm90IGNvbmZpcm1lZCBmb3IgJG5hbWUiIH0KfQpXcml0ZS1PdXRwdXQgJ09ubHkgVVJJLWhhbmRsZXIgYXZhaWxhYmlsaXR5IHdhcyBxdWVyaWVkOyBubyBzZXR0aW5ncyBwYWdlIG9yIHVzZXIgY29uc2VudCB3YXMgb3BlbmVkLicK' 'b8b657e295f4981bfc98dc55a81ea138d9cd69d1684cb6918711ea34ff3a58cd'
+      - name: Check out identical official source without app credentials
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $base = '97e85d2a5063c033812ffb845b48f419255793b3'
+          foreach ($kind in @('before','after')) {
+            $src = Join-Path $env:TG_CAPTURE_ROOT $kind
+            git init $src
+            git -C $src config core.autocrlf false
+            git -C $src config core.longpaths true
+            git -C $src remote add origin https://github.com/TelegramMessenger/telegram-macos.git
+            git -C $src fetch --no-tags --filter=blob:none --depth=1 origin $base
+            git -C $src sparse-checkout init --cone
+            git -C $src sparse-checkout set packages/PlatformServices packages/BoundedInflate packages/PlatformMac/Sources/PlatformMac packages/TelegramUtils/Sources/TelegramUtils
+            git -C $src checkout --detach FETCH_HEAD
+            if ((git -C $src rev-parse HEAD) -ne $base) { throw 'Wrong product base' }
+          }
+          $src = Join-Path $env:TG_CAPTURE_ROOT 'after'
+          $patch = Join-Path $env:TG_CAPTURE_ROOT 'capture-privacy.patch'
+          git -C $src apply --check $patch
+          git -C $src apply $patch
+          git -C $src diff --check
+          $expected = @{
+            'packages/PlatformMac/Sources/PlatformMac/MacWorkspace.swift' = '1ebf24a735ed20e4c8cb52bb87b999143da7213335df6efbe54c3bcdd2d89955'
+            'packages/PlatformServices/Sources/PlatformServices/PlatformWorkspace.swift' = '2d2aa73214db4696929a4afa7d4991386b1dde3a4dbbf78daedfab1d5f0e258f'
+            'packages/PlatformServices/Sources/PlatformWindows/WindowsWorkspace.swift' = '39d24295eb69dbac932166ea456b673c12fba86d1b645d7f63f87e814ce12d9d'
+            'packages/PlatformServices/Tests/PlatformWindowsTests/WindowsWorkspaceTests.swift' = '8e7f83d1d102d2cba6eb4cf77118b7095af2457a638b3a4c4e2f3306a479222f'
+            'packages/TelegramUtils/Sources/TelegramUtils/SystemPermissions.swift' = '09c4035bff40b493402f6ce7b79928bac92336d6838262f356bac14e261fa6dd'
+          }
+          $changed = @(git -C $src diff --name-only)
+          if (Compare-Object @($changed | Sort-Object) @($expected.Keys | Sort-Object)) { throw 'Unexpected product diff' }
+          foreach ($entry in $expected.GetEnumerator()) {
+            if ((Get-FileHash (Join-Path $src $entry.Key) -Algorithm SHA256).Hash -ne $entry.Value) { throw "Wrong product bytes: $($entry.Key)" }
+          }
+      - name: Fresh native witness on original app routing (two expected failures)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $src = Join-Path $env:TG_CAPTURE_ROOT 'before'
+          python (Join-Path $env:TG_CAPTURE_ROOT 'add-private-probe.py') $src
+          $log = Join-Path $env:TG_CAPTURE_ROOT 'before.log'
+          $PSNativeCommandUseErrorActionPreference = $false
+          swift test --package-path "$src/packages/PlatformServices" --scratch-path "$env:TG_CAPTURE_ROOT/b0" -j 2 --filter WindowsWorkspaceTests.testPrivateRealCallsSettingsActionRoutesBothCaptureDevices *> $log
+          $rc = $LASTEXITCODE
+          $lines = @(Get-Content $log)
+          $lines | Select-Object -Last 23
+          $fail = @($lines | Where-Object { $_ -match 'testPrivateRealCallsSettingsActionRoutesBothCaptureDevices.*XCTAssertEqual failed' })
+          if ($rc -eq 0 -or $fail.Count -ne 2 -or -not ($fail[0] -match 'ms-settings:privacy-microphone') -or -not ($fail[1] -match 'ms-settings:privacy-webcam') -or -not ($lines -match 'Executed 1 test, with 2 failures')) { throw 'Did not reproduce exactly both defects; do not treat a build failure as a red result' }
+          exit 0
+      - name: Check clean patched package on native Windows (recording shell)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $src = Join-Path $env:TG_CAPTURE_ROOT 'after'
+          swift test --package-path "$src/packages/PlatformServices" --scratch-path "$env:TG_CAPTURE_ROOT/b1" -j 2 --filter 'WindowsWorkspaceTests|WindowsCapturePermissionsTests'
+      - name: Compile real app's settings function into the recording-shell witness on the patched tree
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $src = Join-Path $env:TG_CAPTURE_ROOT 'after'
+          python (Join-Path $env:TG_CAPTURE_ROOT 'add-private-probe.py') $src
+          $log = Join-Path $env:TG_CAPTURE_ROOT 'after.log'
+          swift test --package-path "$src/packages/PlatformServices" --scratch-path "$env:TG_CAPTURE_ROOT/b1" -j 2 --filter WindowsWorkspaceTests.testPrivateRealCallsSettingsActionRoutesBothCaptureDevices *> $log
+          $lines = @(Get-Content $log)
+          $lines | Select-Object -Last 15
+          if (-not ($lines -match 'Executed 1 test, with 0 failures')) { throw 'No passing app routing witness' }
+      - name: Ask Windows whether a handler exists (no launch or permission change)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          powershell.exe -NoProfile -NonInteractive -File (Join-Path $env:TG_CAPTURE_ROOT 'windows-resolver.ps1')
+      - name: Note limits
+        run: |
+          'Shell dispatch uses a recording double. The native WinRT query checks URI-handler availability, not Settings UI or an actual capture permission. No full app build or device use.' >> $env:GITHUB_STEP_SUMMARY
