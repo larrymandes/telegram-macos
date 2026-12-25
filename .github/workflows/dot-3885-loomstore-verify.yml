@@ -1,0 +1,105 @@
+name: LoomStore obsolete-build cleanup verification
+on:
+  push:
+    branches: [dot-3885-loomstore-verify-dcee699d]
+    paths: ['.github/workflows/dot-3885-loomstore-verify.yml']
+permissions: {}
+env:
+  REVIEWED_APP: 'dcee699d78e61e9dfd1f1a51ad6144e02e07e9de'
+  REVIEWED_LOOM: '2f937cd393fc6c60fe5b44897e75e08e717b80ac'
+  EXPECTED_TOTAL: '65'
+  EXPECTED_UPDATES: '14'
+  REQUIRED_NEW_TESTS: 'testSignedBaselineAndRevisionSourcesTamperRejectionAndArchiveSlices'
+  SWIFT_IMAGE: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+  GIT_TERMINAL_PROMPT: '0'
+jobs:
+  verify:
+    if: ${{ github.repository == 'larrymandes/telegram-macos' && github.event.repository.private == false && toJSON(github.event.repository.private) == 'false' && github.ref == 'refs/heads/dot-3885-loomstore-verify-dcee699d' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Fetch and verify exact reviewed source anonymously
+        id: source
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_APP" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$REVIEWED_LOOM" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$EXPECTED_TOTAL" =~ ^[1-9][0-9]*$ ]]
+          [[ "$EXPECTED_UPDATES" =~ ^[1-9][0-9]*$ ]]
+          [[ "$REQUIRED_NEW_TESTS" =~ ^test[[:alnum:]_]+([[:space:]]test[[:alnum:]_]+)*$ ]]
+          git init source
+          cd source
+          git config --local core.autocrlf false
+          git config --local credential.helper ''
+          git remote add origin https://github.com/larrymandes/telegram-macos.git
+          git -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 origin "$REVIEWED_APP"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$REVIEWED_APP"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$REVIEWED_LOOM"
+          git config --local submodule.packages/Loom.url https://github.com/TelegramMessenger/Loom.git
+          git -c credential.helper= -c http.extraHeader= submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$REVIEWED_LOOM"
+          git diff --exit-code HEAD
+          git -C packages/Loom diff --exit-code HEAD
+          git rev-parse HEAD
+          git ls-tree HEAD packages/Loom
+          git -C packages/Loom rev-parse HEAD
+      - name: Native Windows Swift setup
+        if: runner.os == 'Windows'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Test full unmodified SwiftPM graph (Ubuntu)
+        if: runner.os == 'Linux'
+        working-directory: source
+        run: |
+          set -euo pipefail
+          mkdir -p .build
+          uname -a
+          docker pull --quiet "$SWIFT_IMAGE"
+          docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD" -w "$PWD" "$SWIFT_IMAGE" swift --version
+          docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD" -w "$PWD" "$SWIFT_IMAGE" swift test --package-path packages/LoomStore --scratch-path "$PWD/.build/loomstore-native" --jobs 2 --enable-swift-testing --xunit-output "$PWD/.build/loomstore-results.xml"
+      - name: Test full unmodified SwiftPM graph (Windows)
+        if: runner.os == 'Windows'
+        working-directory: source
+        run: |
+          set -euo pipefail
+          mkdir -p .build
+          swift --version
+          MSYS2_ARG_CONV_EXCL='*' swift test --package-path "$(cygpath -am "$PWD/packages/LoomStore")" --scratch-path "$(cygpath -am "$PWD/.build/loomstore-native")" --jobs 2 -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH --enable-swift-testing --xunit-output "$(cygpath -am "$PWD/.build/loomstore-results.xml")"
+      - name: Verify native test evidence
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, pathlib, re, xml.etree.ElementTree as ET
+          paths = [pathlib.Path('.build/loomstore-results.xml'), pathlib.Path('.build/loomstore-results-swift-testing.xml')]
+          cases = [case for p in paths if p.is_file() for case in ET.parse(p).iter('testcase')]
+          assert cases, 'No xUnit test cases reported'
+          assert len(cases) == int(os.environ['EXPECTED_TOTAL']), ('Unexpected full test count', len(cases), os.environ['EXPECTED_TOTAL'])
+          bad = [case.attrib for case in cases if any(case.find(tag) is not None for tag in ('failure','error','skipped'))]
+          assert not bad, ('Failures, errors or skips', bad)
+          updates = [case for case in cases if case.attrib.get('classname','').split('.')[-1]=='LoomUpdatesTests']
+          assert len(updates) == int(os.environ['EXPECTED_UPDATES']), ('Unexpected LoomUpdatesTests count', len(updates), os.environ['EXPECTED_UPDATES'])
+          required = {'testCleanupKeepsARevisionThatIsBeingInstalled','testCrashGuardDiskTamperAndCleanup','testSignedBaselineAndRevisionSourcesTamperRejectionAndArchiveSlices',*os.environ['REQUIRED_NEW_TESTS'].split()}
+          observed = {test for case in cases for test in re.findall(r'\btest[\w]+\b',case.attrib.get('name',''))}
+          assert required <= observed, ('Required cases missing', sorted(required-observed))
+          print(f'PASS: {len(cases)} executed, {len(updates)} LoomUpdatesTests, no failures or skips; required: {", ".join(sorted(required))}')
+          PY
+      - name: Verify source unchanged
+        if: ${{ always() && steps.source.outcome == 'success' }}
+        working-directory: source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVIEWED_APP"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$REVIEWED_LOOM"
+          git diff --exit-code HEAD
+          git -C packages/Loom diff --exit-code HEAD
