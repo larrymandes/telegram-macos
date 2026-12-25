@@ -143,5 +143,122 @@ class CallsWindowsTests(unittest.TestCase):
                     calls_windows.check_library(self.folder, "call_engine", {})
 
 
+    def test_arm64_recipes_keep_the_same_inputs_and_formats(self):
+        arm64 = calls_windows.recipes("arm64")
+        self.assertEqual(list(arm64), list(calls.RECIPES))
+        self.assertEqual(calls_windows.recipes("x64"), calls_windows.RECIPES)
+        self.assertIn("VC-WIN64-CLANGASM-ARM", arm64["openssl"][0])
+        self.assertIn("-DOPUS_MAY_HAVE_NEON=OFF", arm64["opus"][0])
+        self.assertIn("-DOPUS_PRESUME_NEON=ON", arm64["opus"][0])
+        self.assertIn("/DOPUS_ARM_MAY_HAVE_NEON_INTR", arm64["opus"][0])
+        self.assertIn("--target=arm64-win64-gcc", arm64["vpx"][0])
+        self.assertNotIn("nasm", " ".join(arm64["vpx"]))
+        self.assertNotIn("float_control_word", " ".join(arm64["vpx"]))
+        self.assertIn("--arch=aarch64", arm64["ffmpeg"][0])
+        self.assertEqual(set(re.findall(r"--(?:enable|disable)-[\w=,-]+", " ".join(arm64["ffmpeg"]))),
+                         set(re.findall(r"--(?:enable|disable)-[\w=,-]+", " ".join(calls_windows.RECIPES["ffmpeg"]))))
+        for name in ("openh264", "dav1d", "jpeg", "tde2e"):
+            self.assertEqual(arm64[name], calls_windows.RECIPES[name])
+
+    def test_arm64_commands_select_arm64_not_x64(self):
+        (self.folder / "makefile").write_text(MAKEFILE)
+        groups = {name: list(calls_windows.commands(name, self.folder, self.known() | {"arch": "arm64"}))
+                  for name in calls_windows.RECIPES}
+        self.assertEqual(groups["openssl"][0][0][2], "VC-WIN64-CLANGASM-ARM")
+        self.assertIn("-DOPUS_PRESUME_NEON=ON", groups["opus"][0][0])
+        self.assertIn("--target=arm64-win64-gcc", groups["vpx"][0][0])
+        self.assertEqual(len(groups["vpx"]), 2)
+        self.assertIn("--arch=aarch64", groups["ffmpeg"][0][0])
+        self.assertFalse([part for commands in groups.values() for group in commands for command in group for part in command if "{" in part or "None" in part])
+
+    def test_only_x64_needs_nasm(self):
+        self.assertEqual(calls_windows.compilers("vpx", self.folder)["AS"], "nasm")
+        self.assertNotIn("AS", calls_windows.compilers("vpx", self.folder, "arm64"))
+        (self.folder / "opus").mkdir()
+        (self.folder / "td/tde2e").mkdir(parents=True)
+        with patch.dict(calls_windows.DOWNLOADS, {"opus": self.folder / "opus"}), patch.dict(calls_windows.TREES, {"tde2e": self.folder / "td"}), patch.object(calls_windows.shutil, "which", side_effect=lambda name, path: None if name == "nasm" else name), patch.object(calls_windows, "run") as run:
+            run.return_value.stdout = " cb21 submodules/tg_owt (cb21)\n 15d8 submodules/tgcalls (15d8)\n"
+            calls_windows.check("", "arm64")
+            with self.assertRaisesRegex(SystemExit, "put nasm on the PATH"):
+                calls_windows.check("", "x64")
+
+    def test_selects_the_native_visual_studio_environment(self):
+        for arch, expected in (("x64", 'vcvars64.bat" >nul'), ("arm64", 'vcvarsall.bat" arm64 >nul')):
+            found = subprocess.CompletedProcess([], 0, "C:/VS\n")
+            environment = subprocess.CompletedProcess([], 0, "PATH=C:/bin\r\n".encode("utf-16-le"))
+            with patch.object(Path, "is_file", return_value=True), patch.object(calls_windows.subprocess, "run", side_effect=[found, environment]) as run:
+                self.assertEqual(calls_windows.visual_studio(arch), {"PATH": "C:/bin"})
+                self.assertIn(expected, run.call_args.args[0])
+
+    def test_selects_zlib_for_the_requested_architecture(self):
+        clang = self.folder / "Toolchains/Swift/usr/bin/clang.exe"
+        base = self.folder / "Platforms/Swift/Windows.platform/Developer/SDKs/Windows.sdk/usr/lib/swift_static/windows"
+        for name in ("x86_64", "aarch64"):
+            (base / name).mkdir(parents=True)
+            (base / name / "zlibstatic.lib").write_text(name)
+        clang.parent.mkdir(parents=True)
+        clang.touch()
+        with patch.object(calls_windows.shutil, "which", return_value=str(clang)):
+            self.assertEqual(calls_windows.zlib(""), base / "x86_64/zlibstatic.lib")
+            self.assertEqual(calls_windows.zlib("", "arm64"), base / "aarch64/zlibstatic.lib")
+            (base / "aarch64/zlibstatic.lib").unlink()
+            with self.assertRaisesRegex(SystemExit, "no zlibstatic.lib"):
+                calls_windows.zlib("", "arm64")
+
+    def test_rejects_emulated_x64_and_arm64ec_images(self):
+        image = self.folder / "probe.exe"
+        header = bytearray(64)
+        header[:2] = b"MZ"
+        header[60:64] = (96).to_bytes(4, "little")
+        for machine in (0xAA64, 0x8664, 0xA641, 0x014C):
+            image.write_bytes(header + bytes(32) + b"PE\0\0" + machine.to_bytes(2, "little"))
+            if machine == 0xAA64:
+                calls_windows.check_arm64_image(image)
+            else:
+                with self.assertRaisesRegex(SystemExit, "not a native ARM64 PE image"):
+                    calls_windows.check_arm64_image(image)
+        image.write_bytes(b"MZ")
+        with self.assertRaisesRegex(SystemExit, "not a native ARM64 PE image"):
+            calls_windows.check_arm64_image(image)
+
+    def test_rejects_mixed_clang_targets_before_building(self):
+        for plain, cl, success in (("aarch64-pc-windows-msvc", "aarch64-pc-windows-msvc", True),
+                                   ("arm64-pc-windows-msvc", "aarch64-pc-windows-msvc19.44", True),
+                                   ("x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", False),
+                                   ("aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc", False),
+                                   ("aarch64-linux-gnu", "aarch64-pc-windows-msvc", False)):
+            results = [subprocess.CompletedProcess([], 0, plain + "\n"), subprocess.CompletedProcess([], 0, "clang version 22\nTarget: " + cl + "\n")]
+            with patch.object(calls_windows, "run", side_effect=results), patch.object(calls_windows.shutil, "which", side_effect=lambda name, path: str(self.folder / "swift" / name)):
+                if success:
+                    calls_windows.check_arm64_compilers({"PATH": "C:/bin"})
+                else:
+                    with self.assertRaisesRegex(SystemExit, "native ARM64 Swift clang and clang-cl"):
+                        calls_windows.check_arm64_compilers({"PATH": "C:/bin"})
+        with patch.object(calls_windows.shutil, "which", side_effect=lambda name, path: str(self.folder / name / name)), patch.object(calls_windows, "run") as run:
+            with self.assertRaisesRegex(SystemExit, "same ARM64 Swift toolchain"):
+                calls_windows.check_arm64_compilers({"PATH": "C:/bin"})
+            run.assert_not_called()
+
+    def test_all_arm64_dlls_and_probes_are_checked_before_running(self):
+        events = []
+        def run(*command, **options):
+            events.append(command)
+        def image(path):
+            events.append(("image", path.name))
+        with patch.object(calls_windows, "run", side_effect=run), patch.object(calls_windows, "check_library"), patch.object(calls_windows, "check_arm64_image", side_effect=image):
+            calls_windows.build_calls(self.folder, self.known() | {"arch": "arm64"}, {"PATH": "C:/bin"})
+        self.assertIn("-DCALLS_ARCH=arm64", events[0])
+        self.assertEqual(events[2:-1], [("image", name) for name in ("call_engine.dll", "call_parts.dll", "probe.exe", "engine_probe.exe", "group_probe.exe")])
+        self.assertEqual(events[-1][-1], "check")
+        with patch.object(calls_windows, "run") as run, patch.object(calls_windows, "check_library"), patch.object(calls_windows, "check_arm64_image", side_effect=SystemExit("wrong architecture")):
+            with self.assertRaisesRegex(SystemExit, "wrong architecture"):
+                calls_windows.build_calls(self.folder, self.known() | {"arch": "arm64"}, {"PATH": "C:/bin"})
+            self.assertEqual(run.call_count, 2)
+        with patch.object(calls_windows, "run") as run, patch.object(calls_windows, "check_library"), patch.object(calls_windows, "check_arm64_image") as image:
+            calls_windows.build_calls(self.folder, self.known(), {"PATH": "C:/bin"})
+            self.assertNotIn("-DCALLS_ARCH=arm64", run.call_args_list[0].args)
+            image.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
