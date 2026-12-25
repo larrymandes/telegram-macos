@@ -1,0 +1,695 @@
+name: Windows 11 isolated SVG wallpaper official Swift6.4.4 supported native backend plus paired diagnostic
+on:
+  push:
+    branches: [dot-win11-3299-svg-wallpaper-80c3989-swift644-native-backend]
+    paths: ['.github/workflows/dot-win11-3299-svg-wallpaper-80c3989-swift644-native-backend.yml']
+permissions: {}
+concurrency:
+  group: dot-win11-3299-svg-wallpaper-80c3989-swift644-native-backend
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'larrymandes/telegram-macos' && github.event.repository.private == false
+    runs-on: windows-11-arm
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_LFS_SKIP_SMUDGE: '1'
+    steps:
+      - name: Confirm standard Windows 11 ARM64
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000 -or [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') { throw 'Expected native Windows 11 ARM64' }
+          $os | Select-Object Caption, Version, BuildNumber
+          "TG_SWIFT644_START=$([DateTime]::UtcNow.ToString('o'))" >> $env:GITHUB_ENV
+      - name: Install official Swift 6.4.4 ARM64 only after exact published SHA256 validation
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $url='https://download.swift.org/swift-6.4.4-release/windows10-arm64/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10-arm64.exe'
+          # Official isolated-parsers-windows CI uses 6.4.4. ARM64 hash from Microsoft's
+          # published Swift.Toolchain/6.4.4 WinGet manifest (blob b62694cac813142d79c9032bc8ac6924d3d3bf5a).
+          $expected='c7865122918fb87849f0d941945552aef6ede12290d45c7d3dfe5256011c52c6'
+          $installer=Join-Path $env:RUNNER_TEMP 'swift-6.4.4-official-arm64.exe'
+          $proof=Join-Path $env:RUNNER_TEMP 'swift644-toolchain-proof.json'
+          $record=[ordered]@{url=$url;expectedSha256=$expected;expectedBytes=1627007096}
+          try {
+            if (Test-Path -LiteralPath $installer) { throw 'Refusing pre-existing installer' }
+            curl.exe --fail --location --retry 2 --max-time 480 --output $installer $url
+            $record['actualBytes']=(Get-Item -LiteralPath $installer).Length
+            $record['actualSha256']=(Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($record.actualBytes -ne 1627007096 -or $record.actualSha256 -cne $expected) { throw 'Official installer byte/hash mismatch before execution' }
+            $signature=Get-AuthenticodeSignature -LiteralPath $installer
+            $record['authenticodeStatus']=$signature.Status.ToString()
+            if ($signature.SignerCertificate) { $record['authenticodeSigner']=$signature.SignerCertificate.Subject }
+            if ($signature.Status -notin @('Valid','NotSigned')) { throw 'Unexpected installer Authenticode status; do not execute' }
+            Write-Host "Verified published Swift ARM64 installer SHA256 $expected, bytes=$($record.actualBytes), Authenticode=$($record.authenticodeStatus)."
+            $ilog=Join-Path $env:RUNNER_TEMP 'swift644-install.log'
+            $install=Start-Process -FilePath $installer -ArgumentList @('/quiet','/norestart','/log',('"'+$ilog+'"')) -Wait -PassThru -Verb RunAs
+            $record['installerExit']=$install.ExitCode
+            if ($install.ExitCode -ne 0) { throw "Installer exit $($install.ExitCode); no restart" }
+            $root=Join-Path $env:LOCALAPPDATA 'Programs/Swift'
+            $bins=@(Get-ChildItem -LiteralPath (Join-Path $root 'Toolchains') -Directory | Where-Object { $_.Name -like '6.4.4*' } | ForEach-Object { Join-Path $_.FullName 'usr/bin' } | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'swift.exe') -PathType Leaf })
+            if ($bins.Count -ne 1) { throw 'Expected one installed Swift6.4.4 toolchain binary directory' }
+            $bin=$bins[0]
+            $sdk=Join-Path $root 'Platforms/6.4.4/Windows.platform/Developer/SDKs/Windows.sdk'
+            if (-not (Test-Path -LiteralPath $sdk -PathType Container)) { throw 'Expected installed Swift6.4.4 Windows SDK path' }
+            # Swift compiler release source uses Runtimes/<exact version>/usr/bin after stripping
+            # toolchain attributes. Confirm the exact installer-registered runtime path, rather than
+            # copying arbitrary Machine/User environment variables or choosing a different toolchain.
+            $runtime=Join-Path $root 'Runtimes/6.4.4/usr/bin'
+            if (-not (Test-Path -LiteralPath $runtime -PathType Container)) { throw 'Expected exact installed Swift6.4.4 runtime directory' }
+            $runtime=(Resolve-Path -LiteralPath $runtime).Path.TrimEnd('\')
+            $registeredRuntime=$false
+            foreach ($scope in @('User','Machine')) {
+              $registered=[Environment]::GetEnvironmentVariable('Path',$scope)
+              foreach ($part in @($registered -split ';' | Where-Object { $_ })) {
+                $expanded=[Environment]::ExpandEnvironmentVariables($part.Trim().Trim('"'))
+                if (-not (Test-Path -LiteralPath $expanded -PathType Container)) { continue }
+                $resolved=(Resolve-Path -LiteralPath $expanded).Path.TrimEnd('\')
+                if ($resolved -eq $runtime) { $registeredRuntime=$true }
+              }
+            }
+            if (-not $registeredRuntime) { throw 'Exact Swift6.4.4 runtime missing from installer-updated PATH registry' }
+            function PEMachine([string]$path) {
+              $fs=[IO.File]::OpenRead($path)
+              try {
+                $reader=[IO.BinaryReader]::new($fs)
+                if ($reader.ReadUInt16() -ne 0x5a4d) { throw "Invalid DOS signature: $path" }
+                $fs.Position=0x3c
+                $off=$reader.ReadUInt32()
+                $fs.Position=$off
+                if ($reader.ReadUInt32() -ne 0x4550) { throw "Invalid PE signature: $path" }
+                return $reader.ReadUInt16()
+              } finally { $fs.Dispose() }
+            }
+            $swift=Join-Path $bin 'swift.exe'
+            $core=Join-Path $runtime 'swiftCore.dll'
+            $foundation=if (Test-Path -LiteralPath (Join-Path $runtime 'Foundation.dll') -PathType Leaf) { Join-Path $runtime 'Foundation.dll' } else { Join-Path $runtime 'FoundationEssentials.dll' }
+            foreach ($file in @($swift,$core,$foundation)) { if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (PEMachine $file) -ne 0xaa64) { throw "Expected actual ARM64 PE image: $file" } }
+            # Runtime first for DLL lookup; compiler bin next, no ambiguous earlier installed Swift.
+            $env:Path="$runtime;$bin;"+$env:Path
+            $env:SDKROOT=$sdk
+            $firstCore=@(where.exe swiftCore.dll)
+            if ($LASTEXITCODE -ne 0 -or $firstCore.Count -lt 1 -or (Resolve-Path -LiteralPath $firstCore[0]).Path -ne $core) { throw 'Incorrect Swift runtime DLL resolution from PATH' }
+            $firstSwift=(Get-Command swift -CommandType Application).Source
+            if ($firstSwift -ne $swift) { throw 'Incorrect Swift executable resolution from PATH' }
+            $record['runtimeBin']=$runtime
+            $record['compilerBin']=$bin
+            $record['sdkRoot']=$sdk
+            $record['runtimeCorePEMachine']=(PEMachine $core)
+            $v=(& $swift --version) -join ' '
+            $record['actualSwiftVersion']=$v
+            if ($v -notmatch 'Swift version 6[.]4[.]4\b' -or $v -notmatch 'aarch64-[a-z]+-windows-msvc') { throw "Incorrect native Swift version $v" }
+            Write-Host $v
+            # Tiny native compile/link/execute validates installed ARM64 runtime, not the app.
+            $smokeDir=Join-Path $env:RUNNER_TEMP 'swift644-foundation-smoke'
+            New-Item -ItemType Directory -Path $smokeDir | Out-Null
+            $smokeSource=Join-Path $smokeDir 'main.swift'
+            $smokeExe=Join-Path $smokeDir 'foundation-smoke.exe'
+            @'
+          import Foundation
+          #if os(Windows) && arch(arm64)
+          precondition(Data([1, 2, 3]).base64EncodedString() == "AQID")
+          print("SWIFT644_NATIVE_ARM64_FOUNDATION_OK")
+          #else
+          #error("Expected actual Windows ARM64 compiler target")
+          #endif
+          '@ | Set-Content -LiteralPath $smokeSource -Encoding utf8
+            & (Join-Path $bin 'swiftc.exe') $smokeSource -o $smokeExe
+            if ($LASTEXITCODE -ne 0 -or (PEMachine $smokeExe) -ne 0xaa64) { throw 'Swift6.4.4 native Foundation smoke compile/PE failed' }
+            $smoke=(& $smokeExe) -join ' '
+            $record['foundationSmokeOutput']=$smoke
+            $record['foundationSmokePEMachine']=(PEMachine $smokeExe)
+            if ($LASTEXITCODE -ne 0 -or $smoke -cne 'SWIFT644_NATIVE_ARM64_FOUNDATION_OK') { throw 'Swift6.4.4 ARM64 native Foundation smoke execution failed' }
+            Write-Host $smoke
+            # GITHUB_PATH prepends entries. Write compiler then runtime so runtime ends first.
+            $bin >> $env:GITHUB_PATH
+            $runtime >> $env:GITHUB_PATH
+            "SDKROOT=$sdk" >> $env:GITHUB_ENV
+          } finally {
+            ConvertTo-Json -InputObject $record -Depth 4 | Set-Content -LiteralPath $proof
+          }
+      - name: Stage verified diagnostic payloads
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $proof=Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'swift644-toolchain-proof.json') -Raw | ConvertFrom-Json -AsHashtable
+          if ($proof.foundationSmokeOutput -cne 'SWIFT644_NATIVE_ARM64_FOUNDATION_OK') { throw 'Native Swift toolchain smoke missing' }
+          if ((Get-Command swift -CommandType Application).Source -ne (Join-Path $proof.compilerBin 'swift.exe')) { throw 'Toolchain PATH drift across steps' }
+          if ((Resolve-Path -LiteralPath (@(where.exe swiftCore.dll)[0])).Path -ne (Join-Path $proof.runtimeBin 'swiftCore.dll')) { throw 'Swift runtime PATH drift across steps' }
+          $ver = (swift --version) -join ' '
+          if ($ver -notmatch 'Swift version 6[.]4[.]4\b' -or $ver -notmatch 'aarch64-[a-z]+-windows-msvc') { throw "Unexpected toolchain: $ver" }
+          Write-Host $ver
+          $t = Join-Path ([IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)) 'svgwall80c3989644n'
+          if (Test-Path $t) { throw 'Refusing to overwrite an existing workspace' }
+          New-Item $t -ItemType Directory | Out-Null
+          "TG_WALL_ROOT=$t" >> $env:GITHUB_ENV
+          function Write-Verified($name, $encoded, $expected) {
+            $path = Join-Path $t $name
+            [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($encoded))
+            if ((Get-FileHash $path -Algorithm SHA256).Hash -ne $expected) { throw "Payload mismatch: $name" }
+          }
+          Write-Verified 'Windows-wallpaper-product.patch' 'ZGlmZiAtLWdpdCBhL3BhY2thZ2VzL0RvY3VtZW50WFBDL1BhY2thZ2Uuc3dpZnQgYi9wYWNrYWdlcy9Eb2N1bWVudFhQQy9QYWNrYWdlLnN3aWZ0CmluZGV4IGM5YTMxMWJiNTc2Mzg4ZGEzYzQ3OTc1YmM0MzdkYmQ0M2JiMjcxNjYuLmQ2ODQxZTU2Zjg0ZDFlZDc5ZDllYjRlMWY3YWQ1MTk3YWZjOTA4ZjEgMTAwNjQ0Ci0tLSBhL3BhY2thZ2VzL0RvY3VtZW50WFBDL1BhY2thZ2Uuc3dpZnQKKysrIGIvcGFja2FnZXMvRG9jdW1lbnRYUEMvUGFja2FnZS5zd2lmdApAQCAtNTYsMTMgKzU2LDggQEAgbGV0IHNlcnZpY2VzID0gWyJEb2N1bWVudFNlcnZpY2UiLCAiRG9jdW1lbnRGYXN0U2VydmljZSIsICJEb2N1bWVudFJlY29nbml0aW9uU2UKIGxldCBwcm9jZXNzID0gVGFyZ2V0LkRlcGVuZGVuY3kucHJvZHVjdChuYW1lOiAiSXNvbGF0ZWRQcm9jZXNzIiwgcGFja2FnZTogIlBsYXRmb3JtSXNvbGF0aW9uIikKIGxldCBwbGF0Zm9ybSA9IFRhcmdldC5EZXBlbmRlbmN5LnByb2R1Y3QobmFtZTogIlBsYXRmb3JtU2VydmljZXMiLCBwYWNrYWdlOiAiUGxhdGZvcm1TZXJ2aWNlcyIpCiBsZXQgbWFjT25seTogU2V0PFN0cmluZz4gPSBbIkRvY3VtZW50TmF0aXZlIiwgIkRvY3VtZW50U2VydmVyIiwgIkRvY3VtZW50WFBDVGVzdHMiXQotI2lmIG9zKExpbnV4KQogbGV0IHdhbGxwYXBlckRlcGVuZGVuY2llczogW1RhcmdldC5EZXBlbmRlbmN5XSA9IFsucHJvZHVjdChuYW1lOiAiQm91bmRlZEluZmxhdGVOYXRpdmUiLCBwYWNrYWdlOiAiQm91bmRlZEluZmxhdGUiKSwgLnByb2R1Y3QobmFtZTogIlN2ZyIsIHBhY2thZ2U6ICJTdmciKV0KIHBhY2thZ2UuZGVwZW5kZW5jaWVzLnJlbW92ZUFsbCB7IFsiUGxhdGZvcm1NYWMiLCAibGlicGhvbmVudW1iZXIiXS5jb250YWlucygkMC5uYW1lKSB9Ci0jZWxzZQotbGV0IHdhbGxwYXBlckRlcGVuZGVuY2llczogW1RhcmdldC5EZXBlbmRlbmN5XSA9IFtdCi1wYWNrYWdlLmRlcGVuZGVuY2llcy5yZW1vdmVBbGwgeyBbIlBsYXRmb3JtTWFjIiwgIlN2ZyIsICJsaWJwaG9uZW51bWJlciJdLmNvbnRhaW5zKCQwLm5hbWUpIH0KLSNlbmRpZgogcGFja2FnZS5kZXBlbmRlbmNpZXMuYXBwZW5kKC5wYWNrYWdlKG5hbWU6ICJMb29tIiwgcGF0aDogIi4uL0xvb20iKSkKIHBhY2thZ2UuZGVwZW5kZW5jaWVzLmFwcGVuZCgucGFja2FnZShuYW1lOiAiUGxhdGZvcm1Jc29sYXRpb24iLCBwYXRoOiAiLi4vUGxhdGZvcm1Jc29sYXRpb24iKSkKIHBhY2thZ2UuZGVwZW5kZW5jaWVzLmFwcGVuZCgucGFja2FnZShuYW1lOiAiU3RyaW5ncyIsIHBhdGg6ICIuLi9TdHJpbmdzIikpCmRpZmYgLS1naXQgYS9wYWNrYWdlcy9Eb2N1bWVudFhQQy9Tb3VyY2VzL0RvY3VtZW50UG9ydGFibGVTZXJ2ZXIvUG9ydGFibGVEb2N1bWVudFNlcnZpY2Uuc3dpZnQgYi9wYWNrYWdlcy9Eb2N1bWVudFhQQy9Tb3VyY2VzL0RvY3VtZW50UG9ydGFibGVTZXJ2ZXIvUG9ydGFibGVEb2N1bWVudFNlcnZpY2Uuc3dpZnQKaW5kZXggOTk3ZTEzZjM5MTk0ZGJhODIwMTQyNzI5Mzc4ZjIzYTU3OGZmOGIzMS4uMWEwNTJiZWQyZDk2N2Y5ZWY4OTBlN2RkNjJlYTE0ODUzYjgwZjQ3ZSAxMDA2NDQKLS0tIGEvcGFja2FnZXMvRG9jdW1lbnRYUEMvU291cmNlcy9Eb2N1bWVudFBvcnRhYmxlU2VydmVyL1BvcnRhYmxlRG9jdW1lbnRTZXJ2aWNlLnN3aWZ0CisrKyBiL3BhY2thZ2VzL0RvY3VtZW50WFBDL1NvdXJjZXMvRG9jdW1lbnRQb3J0YWJsZVNlcnZlci9Qb3J0YWJsZURvY3VtZW50U2VydmljZS5zd2lmdApAQCAtMjIsNyArMjIsNyBAQCBwdWJsaWMgZW51bSBQb3J0YWJsZURvY3VtZW50U2VydmljZSB7CiAgICAgICAgICAgICBndWFyZCBkYXRhLmNvdW50IDw9IDE2Mzg0LCBsZXQgc291cmNlID0gU3RyaW5nKGRhdGE6IGRhdGEsIGVuY29kaW5nOiAudXRmOCksCiAgICAgICAgICAgICAgICAgICBsZXQgZm9ybWF0dGVkID0gZm9ybWF0UGhvbmUoc291cmNlKSwgbGV0IHJlcGx5ID0gRG9jdW1lbnRXaXJlLmVuY29kZShEb2N1bWVudFBob25lKGZvcm1hdHRlZDogZm9ybWF0dGVkKSkgZWxzZSB7IHJldHVybiAuZmFpbHVyZSgubWFsZm9ybWVkSW5wdXQpIH0KICAgICAgICAgICAgIHJldHVybiAuc3VjY2VzcyhyZXBseSkKLSAgICAgICAgI2lmIG9zKExpbnV4KQorICAgICAgICAjaWYgb3MoTGludXgpIHx8IG9zKFdpbmRvd3MpCiAgICAgICAgIGNhc2UgLm5hdGl2ZSgud2FsbHBhcGVyKTogcmV0dXJuIFBvcnRhYmxlRG9jdW1lbnRXYWxscGFwZXIuYW5zd2VyKGRhdGEpCiAgICAgICAgICNlbmRpZgogICAgICAgICBjYXNlIC5uYXRpdmUoLmZhdmljb24pLCAubmF0aXZlKC5zaXplZEltYWdlKTogcmV0dXJuIGljb24oZG9jdW1lbnQua2luZCwgZGF0YTogZGF0YSkKZGlmZiAtLWdpdCBhL3BhY2thZ2VzL0RvY3VtZW50WFBDL1NvdXJjZXMvRG9jdW1lbnRQb3J0YWJsZVNlcnZlci9Qb3J0YWJsZURvY3VtZW50V2FsbHBhcGVyLnN3aWZ0IGIvcGFja2FnZXMvRG9jdW1lbnRYUEMvU291cmNlcy9Eb2N1bWVudFBvcnRhYmxlU2VydmVyL1BvcnRhYmxlRG9jdW1lbnRXYWxscGFwZXIuc3dpZnQKaW5kZXggYmFmMDdmNDhlMmI2NThhYzQwNmEyM2FmMmMxYzAxN2M3OWI5ZmMzMC4uYzE3M2M5ZjViOGZiYTAwNGJkODhiNTZiMGFkZjAzYmU5YzY2OWU0YiAxMDA2NDQKLS0tIGEvcGFja2FnZXMvRG9jdW1lbnRYUEMvU291cmNlcy9Eb2N1bWVudFBvcnRhYmxlU2VydmVyL1BvcnRhYmxlRG9jdW1lbnRXYWxscGFwZXIuc3dpZnQKKysrIGIvcGFja2FnZXMvRG9jdW1lbnRYUEMvU291cmNlcy9Eb2N1bWVudFBvcnRhYmxlU2VydmVyL1BvcnRhYmxlRG9jdW1lbnRXYWxscGFwZXIuc3dpZnQKQEAgLTEsNCArMSw0IEBACi0jaWYgb3MoTGludXgpCisjaWYgb3MoTGludXgpIHx8IG9zKFdpbmRvd3MpCiBpbXBvcnQgQm91bmRlZEluZmxhdGVOYXRpdmUKIGltcG9ydCBEb2N1bWVudEltcG9ydENvcmUKIGltcG9ydCBEb2N1bWVudE1lc3NhZ2VzCmRpZmYgLS1naXQgYS9wYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudFByb2Nlc3NUZXN0cy9Eb2N1bWVudFByb2Nlc3NUZXN0cy5zd2lmdCBiL3BhY2thZ2VzL0RvY3VtZW50WFBDL1Rlc3RzL0RvY3VtZW50UHJvY2Vzc1Rlc3RzL0RvY3VtZW50UHJvY2Vzc1Rlc3RzLnN3aWZ0CmluZGV4IGVlZDI5MTE0ZWY4ODRiZjZiMmU0MzBkZDFlZjBhZDlkMWM1ODAyMjkuLmIyZTI3NWI5NjI5YTc4NjgwMGQwOTcyOTY1MDNlODI1ZTNkYTVkNzkgMTAwNjQ0Ci0tLSBhL3BhY2thZ2VzL0RvY3VtZW50WFBDL1Rlc3RzL0RvY3VtZW50UHJvY2Vzc1Rlc3RzL0RvY3VtZW50UHJvY2Vzc1Rlc3RzLnN3aWZ0CisrKyBiL3BhY2thZ2VzL0RvY3VtZW50WFBDL1Rlc3RzL0RvY3VtZW50UHJvY2Vzc1Rlc3RzL0RvY3VtZW50UHJvY2Vzc1Rlc3RzLnN3aWZ0CkBAIC01NjEsOSArNTYxLDYgQEAgZmluYWwgY2xhc3MgRG9jdW1lbnRQcm9jZXNzVGVzdHM6IFhDVGVzdENhc2UgewogICAgICAgICB2YXIgcmVxdWVzdHMgPSBbRG9jdW1lbnRSZXF1ZXN0KC5yZWNlaXZlZFBERiwgZGF0YTogYnl0ZXMpLCBEb2N1bWVudFJlcXVlc3QoLm5hdHVyYWxQREYocGFnZTogMCwgaW5jbHVkZVRleHQ6IHRydWUpLCBkYXRhOiBieXRlcyldCiAgICAgICAgIHJlcXVlc3RzLmFwcGVuZChEb2N1bWVudFJlcXVlc3QoLnRleHQoLnNhbml0aXplZFJURkQsIG5pbCksIGRhdGE6IGJ5dGVzKSkKICAgICAgICAgcmVxdWVzdHMgKz0gW0RvY3VtZW50TmF0aXZlS2luZC5wcmVwYXJlZFNWRywgLmJvdW5kZWRJbWFnZV0ubWFwIHsgRG9jdW1lbnRSZXF1ZXN0KC5uYXRpdmUoJDApLCBkYXRhOiBieXRlcykgfQotICAgICAgICAjaWYgb3MoV2luZG93cykKLSAgICAgICAgcmVxdWVzdHMuYXBwZW5kKERvY3VtZW50UmVxdWVzdCgubmF0aXZlKC53YWxscGFwZXIpLCBkYXRhOiBieXRlcykpCi0gICAgICAgICNlbmRpZgogICAgICAgICByZXF1ZXN0cyArPSBbRG9jdW1lbnRSZXF1ZXN0KC5yZWNvZ25pemUoLnRleHQsIHJlcG9ydHNQcm9ncmVzczogZmFsc2UpLCBzdXJmYWNlOiBzdXJmYWNlKSwgRG9jdW1lbnRSZXF1ZXN0KC5saWZ0U3ViamVjdChwb2ludCksIGRhdGE6IGJ5dGVzLCBzdXJmYWNlOiBzdXJmYWNlKV0KICAgICAgICAgZm9yIGhlbHBlciBpbiBJc29sYXRlZEhlbHBlci5kb2N1bWVudEhlbHBlcnMgewogICAgICAgICAgICAgbGV0IHNlcnZpY2UgPSBzZXJ2aWNlKGhlbHBlcikKQEAgLTU3OSw3ICs1NzYsNyBAQCBmaW5hbCBjbGFzcyBEb2N1bWVudFByb2Nlc3NUZXN0czogWENUZXN0Q2FzZSB7CiAgICAgICAgIFhDVEFzc2VydE5vdE5pbChodG1sKGNsaWVudCwgIjxwPm5leHQ8L3A+IikpCiAgICAgfQogCi0gICAgI2lmIG9zKExpbnV4KQorICAgICNpZiBvcyhMaW51eCkgfHwgb3MoV2luZG93cykKICAgICBwcml2YXRlIHN0YXRpYyBsZXQgd2FsbHBhcGVyID0gRGF0YSgjIjxzdmcgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIiB3aWR0aD0iNDAiIGhlaWdodD0iODAiPjxyZWN0IHg9IjUiIHk9IjEwIiB3aWR0aD0iMTUiIGhlaWdodD0iMjAiIGZpbGw9InJlZCIgb3BhY2l0eT0iMC41Ii8+PC9zdmc+IiMudXRmOCkKICAgICBwcml2YXRlIHN0YXRpYyBsZXQgd2FsbHBhcGVyU2l6ZSA9IENHU2l6ZSh3aWR0aDogNDAsIGhlaWdodDogODApCiAK' '6cd815423cc9369de33a4a1a4dd2c588f3ff1f37d77bad894dd6d83f09693795'
+          Write-Verified 'Windows-wallpaper-tests-only.patch' 'ZGlmZiAtLWdpdCBhL3BhY2thZ2VzL0RvY3VtZW50WFBDL1Rlc3RzL0RvY3VtZW50UHJvY2Vzc1Rlc3RzL0RvY3VtZW50UHJvY2Vzc1Rlc3RzLnN3aWZ0IGIvcGFja2FnZXMvRG9jdW1lbnRYUEMvVGVzdHMvRG9jdW1lbnRQcm9jZXNzVGVzdHMvRG9jdW1lbnRQcm9jZXNzVGVzdHMuc3dpZnQKaW5kZXggZWVkMjkxMTRlZjg4NGJmNmIyZTQzMGRkMWVmMGFkOWQxYzU4MDIyOS4uYjJlMjc1Yjk2MjlhNzg2ODAwZDA5NzI5NjUwM2U4MjVlM2RhNWQ3OSAxMDA2NDQKLS0tIGEvcGFja2FnZXMvRG9jdW1lbnRYUEMvVGVzdHMvRG9jdW1lbnRQcm9jZXNzVGVzdHMvRG9jdW1lbnRQcm9jZXNzVGVzdHMuc3dpZnQKKysrIGIvcGFja2FnZXMvRG9jdW1lbnRYUEMvVGVzdHMvRG9jdW1lbnRQcm9jZXNzVGVzdHMvRG9jdW1lbnRQcm9jZXNzVGVzdHMuc3dpZnQKQEAgLTU2MSw5ICs1NjEsNiBAQCBmaW5hbCBjbGFzcyBEb2N1bWVudFByb2Nlc3NUZXN0czogWENUZXN0Q2FzZSB7CiAgICAgICAgIHZhciByZXF1ZXN0cyA9IFtEb2N1bWVudFJlcXVlc3QoLnJlY2VpdmVkUERGLCBkYXRhOiBieXRlcyksIERvY3VtZW50UmVxdWVzdCgubmF0dXJhbFBERihwYWdlOiAwLCBpbmNsdWRlVGV4dDogdHJ1ZSksIGRhdGE6IGJ5dGVzKV0KICAgICAgICAgcmVxdWVzdHMuYXBwZW5kKERvY3VtZW50UmVxdWVzdCgudGV4dCguc2FuaXRpemVkUlRGRCwgbmlsKSwgZGF0YTogYnl0ZXMpKQogICAgICAgICByZXF1ZXN0cyArPSBbRG9jdW1lbnROYXRpdmVLaW5kLnByZXBhcmVkU1ZHLCAuYm91bmRlZEltYWdlXS5tYXAgeyBEb2N1bWVudFJlcXVlc3QoLm5hdGl2ZSgkMCksIGRhdGE6IGJ5dGVzKSB9Ci0gICAgICAgICNpZiBvcyhXaW5kb3dzKQotICAgICAgICByZXF1ZXN0cy5hcHBlbmQoRG9jdW1lbnRSZXF1ZXN0KC5uYXRpdmUoLndhbGxwYXBlciksIGRhdGE6IGJ5dGVzKSkKLSAgICAgICAgI2VuZGlmCiAgICAgICAgIHJlcXVlc3RzICs9IFtEb2N1bWVudFJlcXVlc3QoLnJlY29nbml6ZSgudGV4dCwgcmVwb3J0c1Byb2dyZXNzOiBmYWxzZSksIHN1cmZhY2U6IHN1cmZhY2UpLCBEb2N1bWVudFJlcXVlc3QoLmxpZnRTdWJqZWN0KHBvaW50KSwgZGF0YTogYnl0ZXMsIHN1cmZhY2U6IHN1cmZhY2UpXQogICAgICAgICBmb3IgaGVscGVyIGluIElzb2xhdGVkSGVscGVyLmRvY3VtZW50SGVscGVycyB7CiAgICAgICAgICAgICBsZXQgc2VydmljZSA9IHNlcnZpY2UoaGVscGVyKQpAQCAtNTc5LDcgKzU3Niw3IEBAIGZpbmFsIGNsYXNzIERvY3VtZW50UHJvY2Vzc1Rlc3RzOiBYQ1Rlc3RDYXNlIHsKICAgICAgICAgWENUQXNzZXJ0Tm90TmlsKGh0bWwoY2xpZW50LCAiPHA+bmV4dDwvcD4iKSkKICAgICB9CiAKLSAgICAjaWYgb3MoTGludXgpCisgICAgI2lmIG9zKExpbnV4KSB8fCBvcyhXaW5kb3dzKQogICAgIHByaXZhdGUgc3RhdGljIGxldCB3YWxscGFwZXIgPSBEYXRhKCMiPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0MCIgaGVpZ2h0PSI4MCI+PHJlY3QgeD0iNSIgeT0iMTAiIHdpZHRoPSIxNSIgaGVpZ2h0PSIyMCIgZmlsbD0icmVkIiBvcGFjaXR5PSIwLjUiLz48L3N2Zz4iIy51dGY4KQogICAgIHByaXZhdGUgc3RhdGljIGxldCB3YWxscGFwZXJTaXplID0gQ0dTaXplKHdpZHRoOiA0MCwgaGVpZ2h0OiA4MCkKIAo=' 'ce183dae8307f28a01aba33a1de1a414abcbe61f431c0397e58cd4024d497958'
+          Write-Verified 'CanonicalEntry.swift' 'aW1wb3J0IEZvdW5kYXRpb24KaW1wb3J0IFhDVGVzdAppbXBvcnQgRG9jdW1lbnRYUENQYWNrYWdlRGlzY292ZXJlZFRlc3RzCgpAbWFpbgpzdHJ1Y3QgQ2Fub25pY2FsT3JkZXJSdW5uZXIgewogICAgc3RhdGljIGZ1bmMgbWFpbigpIHsKICAgICAgICBsZXQgZW50cmllcyA9IF9fYWxsRGlzY292ZXJlZFRlc3RzKCkuc29ydGVkIHsKICAgICAgICAgICAgU3RyaW5nKHJlZmxlY3Rpbmc6ICQwLnRlc3RDYXNlQ2xhc3MpIDwgU3RyaW5nKHJlZmxlY3Rpbmc6ICQxLnRlc3RDYXNlQ2xhc3MpCiAgICAgICAgfQogICAgICAgIGxldCBrZXlzID0gZW50cmllcy5tYXAgeyBTdHJpbmcocmVmbGVjdGluZzogJDAudGVzdENhc2VDbGFzcykgfQogICAgICAgIHByZWNvbmRpdGlvbihTZXQoa2V5cykuY291bnQgPT0ga2V5cy5jb3VudCkKICAgICAgICBwcmludCgiQ0FOT05JQ0FMLVhDVEVTVC1FTlRSWS1WMSBwaWQ9XChQcm9jZXNzSW5mby5wcm9jZXNzSW5mby5wcm9jZXNzSWRlbnRpZmllcikgY2xhc3Nlcz1cKGtleXMuam9pbmVkKHNlcGFyYXRvcjogIiwiKSkiKQogICAgICAgIFhDVE1haW4oZW50cmllcykKICAgIH0KfQo=' '6a2e1b27e843c495ec8ddd5a167a84e885d6000346346799f88c0d0a5adb3c4d'
+          Write-Verified 'Native-Windows-wallpaper-80c3989-swift644-native-manifest.json' 'ewogICJwdXJwb3NlIjogIlByaXZhdGUgZXhhY3QgbGF0ZXN0IGdyYXBoIG9mZmljaWFsIFN3aWZ0Ni40LjQgc3VwcG9ydGVkIG5hdGl2ZS9sZWdhY3kgYnVpbGQgYmFja2VuZC4gU3RyaWN0IG9yaWdpbmFsIFdpbmRvd3MgaGVscGVyIHJlc291cmNlIGRlc2NyaXB0b3IgZXhwZWN0cyAucmVzb3VyY2VzOyBkZWZhdWx0IFN3aWZ0QnVpbGQgcHJpb3IgYWN0dWFsIHN0b2NrIEEgZml4dHVyZSBhYm9ydCBhbmQgbXVsdGlwbGUgbW9kdWxlIHByb2Nlc3Nlcy4gUmVxdWlyZSBhY3R1YWwgbm9uLWNvcGllZCBuYXRpdmUgLnJlc291cmNlcyBvdXRwdXQsIHVudG91Y2hlZCB0ZXN0L3NvdXJjZSB0cmVlLCBhbGwgb3JkaW5hcnkvc3VwcGxlbWVudGFsIGdhdGVzLiBObyByZXNvdXJjZSBhbGlhcy9maXh0dXJlL3NvdXJjZSBlZGl0cy4iLAogICJvZmZpY2lhbF9iYXNlIjogIjgwYzM5ODlmYTIyZDFhZGI4NzVkMDY3ZmExZWRhMjRmMDYyY2EwMTIiLAogICJvZmZpY2lhbF90cmVlIjogImM1M2ZkMDllN2Q4Mzk4ZWNlNmZlM2RiNzYxOTAwOGYwMjcyZWNlYzgiLAogICJwaW5uZWRfbG9vbSI6ICJlNTM0YzY0ZWNmYTY1OWUyNWUyYTExMDg4ZTZhZWRhZDAzYzRkZmFjIiwKICAiYmVmb3JlX2dpdF9ibG9icyI6IHsKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9QYWNrYWdlLnN3aWZ0IjogImM5YTMxMWJiNTc2Mzg4ZGEzYzQ3OTc1YmM0MzdkYmQ0M2JiMjcxNjYiLAogICAgInBhY2thZ2VzL0RvY3VtZW50WFBDL1NvdXJjZXMvRG9jdW1lbnRQb3J0YWJsZVNlcnZlci9Qb3J0YWJsZURvY3VtZW50V2FsbHBhcGVyLnN3aWZ0IjogImJhZjA3ZjQ4ZTJiNjU4YWM0MDZhMjNhZjJjMWMwMTdjNzliOWZjMzAiLAogICAgInBhY2thZ2VzL0RvY3VtZW50WFBDL1NvdXJjZXMvRG9jdW1lbnRQb3J0YWJsZVNlcnZlci9Qb3J0YWJsZURvY3VtZW50U2VydmljZS5zd2lmdCI6ICI5OTdlMTNmMzkxOTRkYmE4MjAxNDI3MjkzNzhmMjNhNTc4ZmY4YjMxIiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudFByb2Nlc3NUZXN0cy9Eb2N1bWVudFByb2Nlc3NUZXN0cy5zd2lmdCI6ICJlZWQyOTExNGVmODg0YmY2YjJlNDMwZGQxZWYwYWQ5ZDFjNTgwMjI5IiwKICAgICJwYWNrYWdlcy9QbGF0Zm9ybVNlcnZpY2VzL1NvdXJjZXMvUGxhdGZvcm1TZXJ2aWNlcy9Qb3J0YWJsZVZpZGVvTWVzc2FnZVJlbmRlcmVyLnN3aWZ0IjogImQwOGFiMTAzNDlkMzQxMTkyNDVhYjY2NDc2NDBlZmY4OGJiMmJiYjEiCiAgfSwKICAiYWZ0ZXJfZ2l0X2Jsb2JzIjogewogICAgInBhY2thZ2VzL0RvY3VtZW50WFBDL1BhY2thZ2Uuc3dpZnQiOiAiZDY4NDFlNTZmODRkMWVkNzlkOWViNGUxZjdhZDUxOTdhZmM5MDhmMSIsCiAgICAicGFja2FnZXMvRG9jdW1lbnRYUEMvU291cmNlcy9Eb2N1bWVudFBvcnRhYmxlU2VydmVyL1BvcnRhYmxlRG9jdW1lbnRXYWxscGFwZXIuc3dpZnQiOiAiYzE3M2M5ZjViOGZiYTAwNGJkODhiNTZiMGFkZjAzYmU5YzY2OWU0YiIsCiAgICAicGFja2FnZXMvRG9jdW1lbnRYUEMvU291cmNlcy9Eb2N1bWVudFBvcnRhYmxlU2VydmVyL1BvcnRhYmxlRG9jdW1lbnRTZXJ2aWNlLnN3aWZ0IjogIjFhMDUyYmVkMmQ5NjdmOWVmODkwZTdkZDYyZWExNDg1M2I4MGY0N2UiLAogICAgInBhY2thZ2VzL0RvY3VtZW50WFBDL1Rlc3RzL0RvY3VtZW50UHJvY2Vzc1Rlc3RzL0RvY3VtZW50UHJvY2Vzc1Rlc3RzLnN3aWZ0IjogImIyZTI3NWI5NjI5YTc4NjgwMGQwOTcyOTY1MDNlODI1ZTNkYTVkNzkiLAogICAgInBhY2thZ2VzL1BsYXRmb3JtU2VydmljZXMvU291cmNlcy9QbGF0Zm9ybVNlcnZpY2VzL1BvcnRhYmxlVmlkZW9NZXNzYWdlUmVuZGVyZXIuc3dpZnQiOiAiZDA4YWIxMDM0OWQzNDExOTI0NWFiNjY0NzY0MGVmZjg4YmIyYmJiMSIKICB9LAogICJydW5uZXIiOiAid2luZG93cy0xMS1hcm0iLAogICJzd2lmdCI6ICI2LjQuNCIsCiAgIndpbmRvd3NfZG9jdW1lbnRfcHJvY2VzcyI6IFsKICAgICJ0ZXN0QUNhbmNlbGxlZFJlcXVlc3RTdGF5c1NpbGVudEFuZFRoZUhlbHBlckdvZXNPbiIsCiAgICAidGVzdEFLaWxsZWRIZWxwZXJGYWlsc0l0c1JlcXVlc3RBbmRUaGVOZXh0T25lU3RhcnRzQWdhaW4iLAogICAgInRlc3RBTGlicmVPZmZpY2VFeHBvcnRXaXRoQW5VbnVzZWRTeW1ib2xGb250QW5kQW5Vbm5hbWVkT25lQ29tZXNUaHJvdWdoIiwKICAgICJ0ZXN0QVByb2dyYW1PdXRzaWRlVGhlU2FuZGJveFJlZnVzZXNUb1J1bkFuZEFNaXNzaW5nT25lSXNVbmF2YWlsYWJsZSIsCiAgICAidGVzdEFkYW03SWNvblJlY29uc3RydWN0c0ZpbHRlcmVkUGFzc2VzQW5kUGFja2VkUGFsZXR0ZVJvd3MiLAogICAgInRlc3RDb250YWN0UGhvbmVzVXNlVGhlU2FtZUZvcm1hdHRpbmdBbmRLZWVwVW5wYXJzZWFibGVWYWx1ZXMiLAogICAgInRlc3REYW1hZ2VkQW5kT3ZlcnNpemVkUGhvbmVzQXJlUmVmdXNlZEFuZFRoZUhlbHBlcktlZXBzUnVubmluZyIsCiAgICAidGVzdERhbWFnZWRJbnB1dElzUmVmdXNlZEFuZFRoZUhlbHBlcktlZXBzUnVubmluZyIsCiAgICAidGVzdEV2ZXJ5Q3Jhc2hMb3Nlc09uZVJlcXVlc3RBbmROb3RoaW5nSXNTZW50QWdhaW4iLAogICAgInRlc3RGYXZpY29uS2VlcHNOYXRpdmVQaXhlbHNUaHJvdWdoVGhlSW1hZ2VJbXBvcnRlciIsCiAgICAidGVzdEZvcm11bGFzR29XaXRob3V0UGljdHVyZXNXaGVuVGhlRm9udElzTWlzc2luZyIsCiAgICAidGVzdEhvc3RpbGVNYXJrZG93blBhZ2VzTGVhdmVUaGVIZWxwZXJSdW5uaW5nIiwKICAgICJ0ZXN0SWNvbkJvdW5kc0FuZFJlY292ZXJ5SW5UaGVTYW1lSGVscGVyIiwKICAgICJ0ZXN0SW5wdXRBYm92ZVRoZUxpbWl0TmV2ZXJSZWFjaGVzQUhlbHBlciIsCiAgICAidGVzdEludmFsaWRQTkdQYXNzZXNBcmVSZWplY3RlZEFuZFRoZU5leHRJY29uU3RpbGxMb2FkcyIsCiAgICAidGVzdFBhZ2VzV2l0aFRvb01hbnlGb3JtdWxhUGljdHVyZXNBcmVSZWZ1c2VkQmVmb3JlVGhleUFyZURyYXduIiwKICAgICJ0ZXN0UGFsZXR0ZUljb25Sb3dzQXJlUGFkZGVkQW5kSW5kaWNlc011c3RFeGlzdCIsCiAgICAidGVzdFBob25lc0FyZUZvcm1hdHRlZFRocm91Z2hCb3RoUHJvZ3JhbXMiLAogICAgInRlc3RRUlJlY29nbml0aW9uVGhyb3VnaFRoZUhlbHBlciIsCiAgICAidGVzdFJlcXVlc3RzV2l0aG91dEFEZWNvZGVyQXJlUmVmdXNlZEFuZE5vdFJlbWVtYmVyZWQiLAogICAgInRlc3RSaWNoVGV4dEtlZXBzSXRzU3R5bGVzQW5kT25seVNhZmVMaW5rc0luQm90aFByb2dyYW1zIiwKICAgICJ0ZXN0UmljaFRleHRUaGF0SXNEYW1hZ2VkT3JUb29MYXJnZUlzUmVmdXNlZEFuZFRoZUhlbHBlckdvZXNPbiIsCiAgICAidGVzdFNpeHRlZW5CaXRJY29uVXNlc0Z1bGxUcmFuc3BhcmVuY3lLZXlCZWZvcmVSb3VuZGluZyIsCiAgICAidGVzdFNpemVkSWNvblNlbGVjdHNPbmVGcmFtZUFuZEhvbm9yc1RoZUJpdG1hcE1hc2siLAogICAgInRlc3RUZXh0VGhhdFN0YXJ0c1dpdGhBQnl0ZU9yZGVyTWFya0NvbWVzQmFja0FuZElzTm90UmVtZW1iZXJlZEFzRGFtYWdlZCIsCiAgICAidGVzdFRoZUNsaWVudFJlYWRzTWFya2Rvd25QYWdlc1dpdGhGb3JtdWxhc1Rocm91Z2hCb3RoUHJvZ3JhbXMiLAogICAgInRlc3RUaGVDbGllbnRSZWFkc1RleHRBbmRDb250YWN0c1Rocm91Z2hCb3RoUHJvZ3JhbXMiLAogICAgInRlc3RUaGVSaWNoVGV4dEZpbGVQcmV2aWV3R2V0c0l0c1RleHRGcm9tVGhlUHJvZ3JhbSIsCiAgICAidGVzdFRoZVNoYXJlZENsaWVudFVzZXNUaGVJbnN0YWxsZWRIZWxwZXIiLAogICAgInRlc3RXYWxscGFwZXJDbGllbnRSZWplY3RzSW52YWxpZElucHV0c1dpdGhvdXRTdGFydGluZ0FIZWxwZXIiLAogICAgInRlc3RXYWxscGFwZXJIYXNOb0luUHJvY2Vzc0ZhbGxiYWNrV2hlblRoZUhlbHBlcklzVW5hdmFpbGFibGUiLAogICAgInRlc3RXYWxscGFwZXJQYXR0ZXJuU2xvdHNBcmVUaW50ZWRBbmRNZXRhZGF0YU1hdGNoZXNUaGVpckdlb21ldHJ5IiwKICAgICJ0ZXN0V2FsbHBhcGVyUmVmdXNlc01hbGZvcm1lZFdpcmVBbmRVbnNhZmVDb250ZW50V2l0aG91dExvc2luZ1RoZUhlbHBlciIsCiAgICAidGVzdFdhbGxwYXBlclNWR0FuZEd6aXBSZW5kZXJUaHJvdWdoQm90aFByb2dyYW1zIgogIF0sCiAgIndpbmRvd3NfaXNvbGF0ZWRfcHJvY2VzcyI6IFsKICAgICJ0ZXN0VGhlU2hhcmVkQ2hlY2tzUGFzc0FuZFJlbGVhc2VFdmVyeUhlbHBlciIsCiAgICAidGVzdFRoZUhlbHBlclJlYWNoZXNOb0ZpbGVOZXR3b3JrT3JQcm9jZXNzIiwKICAgICJ0ZXN0TWVtb3J5QW5kUHJvY2Vzc29yVGltZUFyZUxpbWl0ZWQiLAogICAgInRlc3RUaGVIZWxwZXJSZWFjaGVzTm9TY3JlZW5SZWdpc3RyeVByb2ZpbGVPck90aGVySGVscGVyIiwKICAgICJ0ZXN0VGhlSGVscGVyUmVhZHNPbmx5VGhlRmlsZXNBbmRGb2xkZXJzSXROYW1lcyIsCiAgICAidGVzdFRoZUhlbHBlckZpbmRzSXRzT3duQnVuZGxlIiwKICAgICJ0ZXN0U2hhcmVkTWVtb3J5SXNMaW1pdGVkIiwKICAgICJ0ZXN0QUhlbHBlcldpdGhvdXRJc29sYXRpb25PclRoYXRDYW5ub3RTdGFydElzUmVmdXNlZCIsCiAgICAidGVzdEFTdGFsbEFuZEFDcmFzaFJlbGVhc2VUaGVIZWxwZXIiLAogICAgInRlc3RUaGVJbnN0YWxsZWRQbGF0Zm9ybVBhcnNlc09ubHlJblRoZVNhbmRib3giLAogICAgInRlc3RUaGVIZWxwZXJFbmRzV2l0aFRoZUFwcCIKICBdLAogICJmdWxsX2RvY3VtZW50X3hjdGVzdF9uYW1lcyI6IFsKICAgICJEb2N1bWVudEJ1ZGdldFRlc3RzLnRlc3RDb3VudEFuZEJ5dGVzQXJlTGltaXRlZEFuZFJlbGVhc2VkIiwKICAgICJEb2N1bWVudEJ1ZGdldFRlc3RzLnRlc3RPbmx5VGhlTGFzdEFsbG93ZWRXYXJtVXBGYWlsdXJlQ2xvc2VzVGhlQnVkZ2V0IiwKICAgICJEb2N1bWVudEJ1ZGdldFRlc3RzLnRlc3RUaHJlYWRzTmV2ZXJQYXNzVGhlTGltaXRzIiwKICAgICJEb2N1bWVudENhbmNlbGxhdGlvblRlc3RzLnRlc3RBbkFjdGlvbkluc3RhbGxlZFdoaWxlQ2FuY2VsbGluZ1J1bnNFeGFjdGx5T25jZSIsCiAgICAiRG9jdW1lbnRDYW5jZWxsYXRpb25UZXN0cy50ZXN0VGhlTGF0ZXN0QWN0aW9uUnVuc09uY2VBbmRBTGF0ZUFjdGlvblJ1bnNBdE9uY2UiLAogICAgIkRvY3VtZW50Q29udGFjdENhY2hlVGVzdHMudGVzdENvbnRhY3RDYWNoZUJvdW5kc0V4cGlyeVZhbGlkYXRpb25BbmRDb25jdXJyZW5jeSIsCiAgICAiRG9jdW1lbnRDb250YWN0UHJlZmV0Y2hUZXN0cy50ZXN0Q29udGFjdFJlcXVlc3RzQ29hbGVzY2VDYW5jZWxSZXRyeUJvdW5kQW5kUmVsZWFzZU9uVGVhcmRvd24iLAogICAgIkRvY3VtZW50Q29udGFjdFByZWZldGNoVGVzdHMudGVzdFByZWZldGNoUm93UHJlcGFyYXRpb25Db2FsZXNjaW5nQm91bmRzQ2FuY2VsbGF0aW9uQW5kV2FybXRoTGlmZXRpbWUiLAogICAgIkRvY3VtZW50RmFpbHVyZVBvbGljeVRlc3RzLnRlc3RDb21wbGV0ZVNuYXBzaG90U2tpcHNNaXNzZXNVbnRpbEFub3RoZXJXcml0ZXJDb21taXRzIiwKICAgICJEb2N1bWVudEZhaWx1cmVQb2xpY3lUZXN0cy50ZXN0RnVsbFNuYXBzaG90Q29uc3VsdHNTdG9yZUZvck9sZGVyQW5kRXZpY3RlZEtleXMiLAogICAgIkRvY3VtZW50RmFpbHVyZVBvbGljeVRlc3RzLnRlc3RMZWdhY3lJbXBvcnRSZWplY3RzTWFsZm9ybWVkUmVjb3Jkc0FuZFdhaXRzRm9yUGVyc2lzdGVuY2UiLAogICAgIkRvY3VtZW50RmFpbHVyZVBvbGljeVRlc3RzLnRlc3RVbmF2YWlsYWJsZUxlZGdlclJlY292ZXJzQW5kUmV0cmllc1BlbmRpbmdLZXlzSW5CYXRjaGVzIiwKICAgICJEb2N1bWVudEZhaWx1cmVQb2xpY3lUZXN0cy50ZXN0Vm9sYXRpbGVLZXlzU3Vydml2ZUNhY2hlRXZpY3Rpb25XaXRob3V0QVN0b3JlIiwKICAgICJEb2N1bWVudEZpbGVQcmV2aWV3UG9saWN5VGVzdHMudGVzdEZvcm1hdEZyb21FeHRlbnNpb25BbmRNaW1lVHlwZSIsCiAgICAiRG9jdW1lbnRGaWxlUHJldmlld1BvbGljeVRlc3RzLnRlc3RJbWFnZUJvdW5kc1ZhbGlkYXRpb24iLAogICAgIkRvY3VtZW50RmlsZVByZXZpZXdQb2xpY3lUZXN0cy50ZXN0UmVxdWlyZXNJc29sYXRpb24iLAogICAgIkRvY3VtZW50SFRNTFBhcnNlckNvdmVyYWdlVGVzdHMudGVzdEFsbEhUTUw0TmFtZXNEZWNvZGVBc0luQUJyb3dzZXIiLAogICAgIkRvY3VtZW50SFRNTFBhcnNlckNvdmVyYWdlVGVzdHMudGVzdENvbmRpdGlvbmFsQ29tbWVudHNEZWNsYXJhdGlvbnNBbmRNYWxmb3JtZWRDb21tZW50cyIsCiAgICAiRG9jdW1lbnRIVE1MUGFyc2VyQ292ZXJhZ2VUZXN0cy50ZXN0RXZlcnlCcklzQUxpbmVCcmVhayIsCiAgICAiRG9jdW1lbnRIVE1MUGFyc2VyQ292ZXJhZ2VUZXN0cy50ZXN0TnVtZXJpY1JlZmVyZW5jZXNXaXRob3V0QVNlbWljb2xvbkRlY29kZUFzSW5BQnJvd3NlciIsCiAgICAiRG9jdW1lbnRIVE1MUGFyc2VyQ292ZXJhZ2VUZXN0cy50ZXN0UXVlcnlQYXJhbWV0ZXJOYW1lZFJlZmVyZW5jZVN0YXlzSW50YWN0SW5BbkF0dHJpYnV0ZSIsCiAgICAiRG9jdW1lbnRIVE1MUGFyc2VyQ292ZXJhZ2VUZXN0cy50ZXN0V2luZG93czEyNTJSYW5nZURlY29kZXNBc0luQUJyb3dzZXIiLAogICAgIkRvY3VtZW50SW1wb3J0TWVzc2FnZXNUZXN0cy50ZXN0QVJ1blBhc3RUaGVSZXR1cm5lZFRleHRJc1JlamVjdGVkIiwKICAgICJEb2N1bWVudEltcG9ydE1lc3NhZ2VzVGVzdHMudGVzdENvbnRhY3RSZXBsaWVzUmVqZWN0Rm9yZ2VkRmllbGRzIiwKICAgICJEb2N1bWVudEltcG9ydE1lc3NhZ2VzVGVzdHMudGVzdEZvcmdlZElubGluZU1hcmtkb3duSXNSZWplY3RlZCIsCiAgICAiRG9jdW1lbnRJbXBvcnRNZXNzYWdlc1Rlc3RzLnRlc3RGb3JnZWRSZXF1ZXN0c0FyZVJlamVjdGVkIiwKICAgICJEb2N1bWVudEltcG9ydE1lc3NhZ2VzVGVzdHMudGVzdElubGluZU1hcmtkb3duS2VlcHNFdmVyeUVudGl0eUFuZFJlamVjdHNFdmVyeVRydW5jYXRpb24iLAogICAgIkRvY3VtZW50SW1wb3J0TWVzc2FnZXNUZXN0cy50ZXN0UmVwbGllc011c3RBbnN3ZXJUaGVpclJlcXVlc3QiLAogICAgIkRvY3VtZW50SW1wb3J0TWVzc2FnZXNUZXN0cy50ZXN0UmVxdWVzdHNLZWVwVGhlaXJWYWx1ZXNBbmRSZWplY3RFdmVyeVRydW5jYXRpb24iLAogICAgIkRvY3VtZW50SW1wb3J0TWVzc2FnZXNUZXN0cy50ZXN0UmVxdWVzdHNPdXRzaWRlVGhlUnVsZXNBcmVOZXZlclNlbnQiLAogICAgIkRvY3VtZW50SW1wb3J0ZXJUZXN0cy50ZXN0Q29udGFjdEtlZXBzSXRzRmllbGRzQW5kVGhlR2l2ZW5QaG9uZUZvcm1hdCIsCiAgICAiRG9jdW1lbnRJbXBvcnRlclRlc3RzLnRlc3RFeGNlc3NpdmVOZXN0aW5nSXNSZWplY3RlZCIsCiAgICAiRG9jdW1lbnRJbXBvcnRlclRlc3RzLnRlc3RGb3JtYXRzV2l0aG91dEFQb3J0YWJsZVBhcnNlckFyZVJlamVjdGVkIiwKICAgICJEb2N1bWVudEltcG9ydGVyVGVzdHMudGVzdEhUTUxLZWVwc1RleHRBbmREcm9wc091dHNpZGVSZXNvdXJjZXMiLAogICAgIkRvY3VtZW50SW1wb3J0ZXJUZXN0cy50ZXN0SFRNTFRhYmxlS2VlcHNDZWxsQW5kUm93Qm91bmRhcmllcyIsCiAgICAiRG9jdW1lbnRJbXBvcnRlclRlc3RzLnRlc3RJbnZhbGlkRW5jb2RpbmdJc1JlamVjdGVkIiwKICAgICJEb2N1bWVudEltcG9ydGVyVGVzdHMudGVzdExvY2tkb3duS2VlcHNMYWJlbHNBbmROb0xpbmtzIiwKICAgICJEb2N1bWVudEltcG9ydGVyVGVzdHMudGVzdE1hbGZvcm1lZFJlcXVlc3RzQXJlUmVqZWN0ZWQiLAogICAgIkRvY3VtZW50SW1wb3J0ZXJUZXN0cy50ZXN0TWFya2Rvd25LZWVwc0l0c0VudGl0aWVzQW5kRm9ybWF0IiwKICAgICJEb2N1bWVudEltcG9ydGVyVGVzdHMudGVzdE92ZXJzaXplZENvbnRhY3RzQXJlUmVqZWN0ZWQiLAogICAgIkRvY3VtZW50SW1wb3J0ZXJUZXN0cy50ZXN0UmljaFRleHRJc1JlYWRXaXRob3V0QXBwS2l0IiwKICAgICJEb2N1bWVudE1hcmtkb3duUmVhZGVyVGVzdHMudGVzdEFuQWRkcmVzc1dpdGhBbkVzY2FwZWRBdFNpZ25Jc1JlYWRMaWtlQVBsYWluT25lIiwKICAgICJEb2N1bWVudE1hcmtkb3duUmVhZGVyVGVzdHMudGVzdEFuVW5rbm93bk5hbWVTdGF5c0FzV3JpdHRlbkFuZERlZXBMaXN0c0tlZXBDb3VudGluZyIsCiAgICAiRG9jdW1lbnRNYXJrZG93blJlYWRlclRlc3RzLnRlc3REZWVwbHlOZXN0ZWRMaXN0c0tlZXBUaGVpclBhdGgiLAogICAgIkRvY3VtZW50TWFya2Rvd25SZWFkZXJUZXN0cy50ZXN0RG9jdW1lbnRzQmV5b25kVGhlTGltaXRzQXJlUmVmdXNlZCIsCiAgICAiRG9jdW1lbnRNYXJrZG93blJlYWRlclRlc3RzLnRlc3REb2N1bWVudHNSZWFkQXNPblRoZU1hYyIsCiAgICAiRG9jdW1lbnRNYXJrZG93blJlYWRlclRlc3RzLnRlc3RTaW1wbGVBU0NJSVdlYkxpbmtNYXRjaGVzVVJMQW5kU2FmZUxpbmtPbkdlbmVyYXRlZElucHV0cyIsCiAgICAiRG9jdW1lbnRNYXJrZG93blJlYWRlclRlc3RzLnRlc3RXb3JrR3Jvd3NXaXRoVGhlTGVuZ3RoT2ZIb3N0aWxlRG9jdW1lbnRzIiwKICAgICJEb2N1bWVudE1hcmtkb3duU2Nhbm5lclRlc3RzLnRlc3RDaGF0TGlua1RoYXRNYXlTdGlsbENsb3NlV2FpdHNXaGlsZVRleHRBcnJpdmVzIiwKICAgICJEb2N1bWVudE1hcmtkb3duU2Nhbm5lclRlc3RzLnRlc3RFdmVyeVJlc3VsdElzVGhlU2FtZUFzQmVmb3JlIiwKICAgICJEb2N1bWVudE1hcmtkb3duU2Nhbm5lclRlc3RzLnRlc3RIVE1MQmxvY2tzIiwKICAgICJEb2N1bWVudE1hcmtkb3duU2Nhbm5lclRlc3RzLnRlc3RIVE1MQmxvY2tzVVRGOE1hdGNoZXNVbmljb2RlU2NhbGFyUmVmZXJlbmNlT25HZW5lcmF0ZWRJbnB1dHMiLAogICAgIkRvY3VtZW50TWFya2Rvd25TY2FubmVyVGVzdHMudGVzdEhUTUxSZWFkc0VhY2hQYXJ0T25seUFGZXdUaW1lcyIsCiAgICAiRG9jdW1lbnRNYXJrZG93blNjYW5uZXJUZXN0cy50ZXN0SFRNTFRhZ0VuZHNXaGVyZUFTZWFyY2hPZkl0c093bkZpbmRzVGhlRW5kIiwKICAgICJEb2N1bWVudE1hcmtkb3duU2Nhbm5lclRlc3RzLnRlc3RMb3dlckxpbWl0RG9lc05vdFJlYWRUaGVMaW5lc0FnYWluIiwKICAgICJEb2N1bWVudE1hcmtkb3duU2Nhbm5lclRlc3RzLnRlc3RPbmx5TGlua3NUaGF0Q2Fubm90Q2xvc2VBcmVNYXJrZWQiLAogICAgIkRvY3VtZW50TWFya2Rvd25TY2FubmVyVGVzdHMudGVzdFByZXBhcmVkU291cmNlSGFuZGxlc1ByZWZsaWdodEFuZE1hdGhXaXRob3V0UmVncmVzc2lvbnMiLAogICAgIkRvY3VtZW50TWFya2Rvd25TY2FubmVyVGVzdHMudGVzdFNsb3dIVE1MVGFrZXNBYm91dEFzTG9uZ0FzT3JkaW5hcnkiLAogICAgIkRvY3VtZW50TWFya2Rvd25TY2FubmVyVGVzdHMudGVzdFRhYmxlUGF0dGVybkRvZXNOb3RTdGVwQmFjayIsCiAgICAiRG9jdW1lbnRNYXJrZG93blNjYW5uZXJUZXN0cy50ZXN0V29ya0dyb3dzSW5TdGVwV2l0aFRoZVRleHQiLAogICAgIkRvY3VtZW50TWFya2Rvd25UZXh0VGVzdHMudGVzdEJyb2tlblJhbmdlc0FuZFRyZWVzQXJlTm90VmFsaWQiLAogICAgIkRvY3VtZW50TWFya2Rvd25UZXh0VGVzdHMudGVzdFNhbml0aXplZFRleHRIYXNOb0ltYWdlc0FuZE9ubHlTYWZlTGlua3MiLAogICAgIkRvY3VtZW50TWFya2Rvd25UZXh0VGVzdHMudGVzdFRoZVN0b3JlZEZvcm1hdEtlZXBzSXRzS2V5c0FuZENoZWNrc0l0c2VsZkFnYWluIiwKICAgICJEb2N1bWVudFBERldpcmVUZXN0cy50ZXN0TWF4aW11bVRleHRBbmROb256ZXJvRGF0YVN0YXJ0SW5kZXgiLAogICAgIkRvY3VtZW50UERGV2lyZVRlc3RzLnRlc3RQREZSZXBseUhhc0ZpeGVkU2NhbGFyT3ZlcmhlYWRBbmRFeGFjdFVuaWNvZGVSb3VuZFRyaXAiLAogICAgIkRvY3VtZW50UERGV2lyZVRlc3RzLnRlc3RSZWplY3RzSW52YWxpZFNjYWxhcnNBbmRUZXh0QmVmb3JlRW5jb2RpbmciLAogICAgIkRvY3VtZW50UERGV2lyZVRlc3RzLnRlc3RSZWplY3RzVHJ1bmNhdGVkVHJhaWxpbmdPckludmFsaWRQREZNZXRhZGF0YSIsCiAgICAiRG9jdW1lbnRQaWN0dXJlUmVuZGVyZXJUZXN0cy50ZXN0QUJvdW5kZWRQcmV2aWV3Rml0c0l0c0JveEFuZE5ldmVyRXhjZWVkc0l0IiwKICAgICJEb2N1bWVudFBpY3R1cmVSZW5kZXJlclRlc3RzLnRlc3RBUGFnZUlzU2VsZWN0ZWRXaXRoaW5UaGVEb2N1bWVudEFuZERlc2NyaWJlZEJ5SXRzQ29udGVudHMiLAogICAgIkRvY3VtZW50UGljdHVyZVJlbmRlcmVyVGVzdHMudGVzdEFSZWNlaXZlZERvY3VtZW50TmVlZHNBU2lnbmF0dXJlUGFnZXNBbmRBRHJhd2FibGVTaXplIiwKICAgICJEb2N1bWVudFBpY3R1cmVSZW5kZXJlclRlc3RzLnRlc3RBbkljb25GYWxsc0JhY2tUb1RoZVZlY3RvclJlYWRlck9ubHlXaGVuQWxsb3dlZCIsCiAgICAiRG9jdW1lbnRQaWN0dXJlUmVuZGVyZXJUZXN0cy50ZXN0T25seUF0dGFjaG1lbnRzTmFtZWRBc0ltYWdlc1RoYXRBcmVOb3RCaXRtYXBzR2V0QVByZXZpZXciLAogICAgIkRvY3VtZW50UGljdHVyZVJlbmRlcmVyVGVzdHMudGVzdE9ubHlMYXJnZVZlY3RvcnNBcmVTY2FsZWREb3duVG9UaGVQaXhlbExpbWl0IiwKICAgICJEb2N1bWVudFBvaXNvbkZpbGVUZXN0cy50ZXN0SWdub3Jlc0RhbWFnZUFuZERyb3BzVGhlT2xkZXN0S2V5cyIsCiAgICAiRG9jdW1lbnRQb2lzb25GaWxlVGVzdHMudGVzdEtlZXBzUG9pc29uRm9yVGhlQnVpbGRBbmRTaGFyZXNJdEJldHdlZW5DbGllbnRzIiwKICAgICJEb2N1bWVudFBvaXNvbkZpbGVUZXN0cy50ZXN0UmVwb3J0c0FGaWxlSXRDYW5ub3RXcml0ZSIsCiAgICAiRG9jdW1lbnRQb3J0YWJsZUhUTUxUZXN0cy50ZXN0U3BhY2VCZWZvcmVMaW5rS2VlcHNJdHNPd25TdHlsZSIsCiAgICAiRG9jdW1lbnRQb3J0YWJsZUhUTUxUZXN0cy50ZXN0U3BhY2VzQW5kUmVmZXJlbmNlc0tlZXBUaGVpclBsYWNlc0Ftb25nTGV0dGVycyIsCiAgICAiRG9jdW1lbnRQb3J0YWJsZUhUTUxUZXN0cy50ZXN0U3R5bGVzQW5kTGlua3NBcmVSZWFkRnJvbUF0dHJpYnV0ZXMiLAogICAgIkRvY3VtZW50UG9ydGFibGVIVE1MVGVzdHMudGVzdFRoZUxlbmd0aE9mQW5BdHRyaWJ1dGVJc0NvdW50ZWRJbkNoYXJhY3RlcnNOb3RCeXRlcyIsCiAgICAiRG9jdW1lbnRQcmV2aWV3RGlzcGF0Y2hlclRlc3RzLnRlc3RDYW5jZWxsYXRpb25Ecm9wc0xhdGVSZXBsaWVzQW5kUmVsZWFzZXNUaGVJbnB1dCIsCiAgICAiRG9jdW1lbnRQcmV2aWV3RGlzcGF0Y2hlclRlc3RzLnRlc3RQcmVwYXJlZENvbW1hbmRzQW5kUGFnZUJvdW5kcyIsCiAgICAiRG9jdW1lbnRQcmV2aWV3RGlzcGF0Y2hlclRlc3RzLnRlc3RSZWNvZ25pdGlvbkNoZWNrc1BpeGVsc1Byb2dyZXNzQW5kT2JzZXJ2YXRpb25zIiwKICAgICJEb2N1bWVudFByZXZpZXdEaXNwYXRjaGVyVGVzdHMudGVzdFVuYXZhaWxhYmxlUHJvdmlkZXJzQW5kU3ViamVjdEJvdW5kcyIsCiAgICAiRG9jdW1lbnRQcmV2aWV3RGlzcGF0Y2hlclRlc3RzLnRlc3RWZWN0b3JBbmRXYWxscGFwZXJVc2VUaGVCb3VuZGVkV2lyZUZvcm1hdHMiLAogICAgIkRvY3VtZW50UHJvY2Vzc1Rlc3RzLnRlc3RBQ2FuY2VsbGVkUmVxdWVzdFN0YXlzU2lsZW50QW5kVGhlSGVscGVyR29lc09uIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0QUtpbGxlZEhlbHBlckZhaWxzSXRzUmVxdWVzdEFuZFRoZU5leHRPbmVTdGFydHNBZ2FpbiIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdEFMaWJyZU9mZmljZUV4cG9ydFdpdGhBblVudXNlZFN5bWJvbEZvbnRBbmRBblVubmFtZWRPbmVDb21lc1Rocm91Z2giLAogICAgIkRvY3VtZW50UHJvY2Vzc1Rlc3RzLnRlc3RBUHJvZ3JhbU91dHNpZGVUaGVTYW5kYm94UmVmdXNlc1RvUnVuQW5kQU1pc3NpbmdPbmVJc1VuYXZhaWxhYmxlIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0QWRhbTdJY29uUmVjb25zdHJ1Y3RzRmlsdGVyZWRQYXNzZXNBbmRQYWNrZWRQYWxldHRlUm93cyIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdENvbnRhY3RQaG9uZXNVc2VUaGVTYW1lRm9ybWF0dGluZ0FuZEtlZXBVbnBhcnNlYWJsZVZhbHVlcyIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdERhbWFnZWRBbmRPdmVyc2l6ZWRQaG9uZXNBcmVSZWZ1c2VkQW5kVGhlSGVscGVyS2VlcHNSdW5uaW5nIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0RGFtYWdlZElucHV0SXNSZWZ1c2VkQW5kVGhlSGVscGVyS2VlcHNSdW5uaW5nIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0RXZlcnlDcmFzaExvc2VzT25lUmVxdWVzdEFuZE5vdGhpbmdJc1NlbnRBZ2FpbiIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdEZhdmljb25LZWVwc05hdGl2ZVBpeGVsc1Rocm91Z2hUaGVJbWFnZUltcG9ydGVyIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0Rm9ybXVsYXNHb1dpdGhvdXRQaWN0dXJlc1doZW5UaGVGb250SXNNaXNzaW5nIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0SG9zdGlsZU1hcmtkb3duUGFnZXNMZWF2ZVRoZUhlbHBlclJ1bm5pbmciLAogICAgIkRvY3VtZW50UHJvY2Vzc1Rlc3RzLnRlc3RJY29uQm91bmRzQW5kUmVjb3ZlcnlJblRoZVNhbWVIZWxwZXIiLAogICAgIkRvY3VtZW50UHJvY2Vzc1Rlc3RzLnRlc3RJbnB1dEFib3ZlVGhlTGltaXROZXZlclJlYWNoZXNBSGVscGVyIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0SW52YWxpZFBOR1Bhc3Nlc0FyZVJlamVjdGVkQW5kVGhlTmV4dEljb25TdGlsbExvYWRzIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0UGFnZXNXaXRoVG9vTWFueUZvcm11bGFQaWN0dXJlc0FyZVJlZnVzZWRCZWZvcmVUaGV5QXJlRHJhd24iLAogICAgIkRvY3VtZW50UHJvY2Vzc1Rlc3RzLnRlc3RQYWxldHRlSWNvblJvd3NBcmVQYWRkZWRBbmRJbmRpY2VzTXVzdEV4aXN0IiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0UGhvbmVzQXJlRm9ybWF0dGVkVGhyb3VnaEJvdGhQcm9ncmFtcyIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdFFSUmVjb2duaXRpb25UaHJvdWdoVGhlSGVscGVyIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0UmVxdWVzdHNXaXRob3V0QURlY29kZXJBcmVSZWZ1c2VkQW5kTm90UmVtZW1iZXJlZCIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdFJpY2hUZXh0S2VlcHNJdHNTdHlsZXNBbmRPbmx5U2FmZUxpbmtzSW5Cb3RoUHJvZ3JhbXMiLAogICAgIkRvY3VtZW50UHJvY2Vzc1Rlc3RzLnRlc3RSaWNoVGV4dFRoYXRJc0RhbWFnZWRPclRvb0xhcmdlSXNSZWZ1c2VkQW5kVGhlSGVscGVyR29lc09uIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0U2l4dGVlbkJpdEljb25Vc2VzRnVsbFRyYW5zcGFyZW5jeUtleUJlZm9yZVJvdW5kaW5nIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0U2l6ZWRJY29uU2VsZWN0c09uZUZyYW1lQW5kSG9ub3JzVGhlQml0bWFwTWFzayIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdFRleHRUaGF0U3RhcnRzV2l0aEFCeXRlT3JkZXJNYXJrQ29tZXNCYWNrQW5kSXNOb3RSZW1lbWJlcmVkQXNEYW1hZ2VkIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0VGhlQ2xpZW50UmVhZHNNYXJrZG93blBhZ2VzV2l0aEZvcm11bGFzVGhyb3VnaEJvdGhQcm9ncmFtcyIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdFRoZUNsaWVudFJlYWRzVGV4dEFuZENvbnRhY3RzVGhyb3VnaEJvdGhQcm9ncmFtcyIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdFRoZVJpY2hUZXh0RmlsZVByZXZpZXdHZXRzSXRzVGV4dEZyb21UaGVQcm9ncmFtIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0VGhlU2hhcmVkQ2xpZW50VXNlc1RoZUluc3RhbGxlZEhlbHBlciIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdFdhbGxwYXBlckNsaWVudFJlamVjdHNJbnZhbGlkSW5wdXRzV2l0aG91dFN0YXJ0aW5nQUhlbHBlciIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdFdhbGxwYXBlckhhc05vSW5Qcm9jZXNzRmFsbGJhY2tXaGVuVGhlSGVscGVySXNVbmF2YWlsYWJsZSIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdFdhbGxwYXBlclBhdHRlcm5TbG90c0FyZVRpbnRlZEFuZE1ldGFkYXRhTWF0Y2hlc1RoZWlyR2VvbWV0cnkiLAogICAgIkRvY3VtZW50UHJvY2Vzc1Rlc3RzLnRlc3RXYWxscGFwZXJSZWZ1c2VzTWFsZm9ybWVkV2lyZUFuZFVuc2FmZUNvbnRlbnRXaXRob3V0TG9zaW5nVGhlSGVscGVyIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0V2FsbHBhcGVyU1ZHQW5kR3ppcFJlbmRlclRocm91Z2hCb3RoUHJvZ3JhbXMiLAogICAgIkRvY3VtZW50UlRGUGFyc2VyVGVzdHMudGVzdEFCeXRlT3JkZXJNYXJrU3RheXNXaGVyZUl0SXNXcml0dGVuIiwKICAgICJEb2N1bWVudFJURlBhcnNlclRlc3RzLnRlc3RDaGFyYWN0ZXJzT2ZFdmVyeUVuY29kaW5nQXJlUmVhZCIsCiAgICAiRG9jdW1lbnRSVEZQYXJzZXJUZXN0cy50ZXN0Q29sb3Vyc0FuZEFsaWdubWVudENvdmVyVGhlaXJUZXh0IiwKICAgICJEb2N1bWVudFJURlBhcnNlclRlc3RzLnRlc3REYW1hZ2VkQnl0ZXNDb3N0T25seVRoZW1zZWx2ZXMiLAogICAgIkRvY3VtZW50UlRGUGFyc2VyVGVzdHMudGVzdERhbWFnZWRGaWxlc05ldmVyQ3Jhc2giLAogICAgIkRvY3VtZW50UlRGUGFyc2VyVGVzdHMudGVzdERlcHRoVGV4dFJ1bnNBbmRUYWJsZXNBcmVCb3VuZGVkIiwKICAgICJEb2N1bWVudFJURlBhcnNlclRlc3RzLnRlc3RFYXN0QXNpYW5QYWdlc0FyZVJlYWQiLAogICAgIkRvY3VtZW50UlRGUGFyc2VyVGVzdHMudGVzdEZhbGxiYWNrU2tpcHBpbmdTdG9wc0F0R3JvdXBzIiwKICAgICJEb2N1bWVudFJURlBhcnNlclRlc3RzLnRlc3RGYXN0QVNDSUlCYXRjaFNraXBwZWRSdW5zQW5kUGFja2VkQ29udHJvbFdvcmRzIiwKICAgICJEb2N1bWVudFJURlBhcnNlclRlc3RzLnRlc3RMaW5rc1Bhc3NUaGVTaGFyZWRDaGVjayIsCiAgICAiRG9jdW1lbnRSVEZQYXJzZXJUZXN0cy50ZXN0TGlzdHNTdHlsZXNBbmRIaWRkZW5UZXh0R2l2ZVdoYXRBcHBLaXRHaXZlcyIsCiAgICAiRG9jdW1lbnRSVEZQYXJzZXJUZXN0cy50ZXN0T2JqZWN0Q2hhcmFjdGVyc0FyZUxlZnRPdXRPZlBhc3RlZFRleHQiLAogICAgIkRvY3VtZW50UlRGUGFyc2VyVGVzdHMudGVzdE9ubHlSaWNoVGV4dElzQWNjZXB0ZWQiLAogICAgIkRvY3VtZW50UlRGUGFyc2VyVGVzdHMudGVzdFN0eWxlc0ZvbGxvd0dyb3Vwc0FuZFRvZ2dsZXMiLAogICAgIkRvY3VtZW50UlRGUGFyc2VyVGVzdHMudGVzdFRhYmxlc0JlY29tZUxpbmVzQW5kU2VydmljZVBhcnRzU3RheU91dCIsCiAgICAiRG9jdW1lbnRSVEZQYXJzZXJUZXN0cy50ZXN0VGhlUGljdHVyZXNPZkFGb2xkZXJMZWF2ZU5vTmFtZU9yTWFyayIsCiAgICAiRG9jdW1lbnRSVEZQYXJzZXJUZXN0cy50ZXN0V29ya0dyb3dzV2l0aFRoZUxlbmd0aCIsCiAgICAiRG9jdW1lbnRSYXN0ZXJGcmFtZVRlc3RzLnRlc3RGYXZpY29uV2lyZVVzZXNCb3VuZGVkUmF3Qnl0ZXNBbmRSZWplY3RzVHJ1bmNhdGlvbiIsCiAgICAiRG9jdW1lbnRSYXN0ZXJGcmFtZVRlc3RzLnRlc3ROYXR1cmFsUmVwbHlSZWplY3RzU2hvcnRQaXhlbHNBbmRGb3JnZWRMZW5ndGhzIiwKICAgICJEb2N1bWVudFJhc3RlckZyYW1lVGVzdHMudGVzdFJhc3RlckhlYWRlcktlZXBzSXRzQnl0ZXNBbmRSb3VuZFRyaXBzIiwKICAgICJEb2N1bWVudFJhc3RlckZyYW1lVGVzdHMudGVzdFJhc3RlckhlYWRlclJlamVjdHNUcnVuY2F0ZWRNaXNtYXRjaGVkQW5kT3ZlcnNpemVkRnJhbWVzIiwKICAgICJEb2N1bWVudFJhc3RlckZyYW1lVGVzdHMudGVzdFJlYWRlckhhbmRsZXNTbGljZXNBbmRJbmNvbXBsZXRlRmllbGRzIiwKICAgICJEb2N1bWVudFJhc3RlckZyYW1lVGVzdHMudGVzdFJlY29nbml0aW9uUmVwbHlSZWplY3RzRXhjZXNzQW5kTm9uZmluaXRlT2JzZXJ2YXRpb25zIiwKICAgICJEb2N1bWVudFJhc3RlckZyYW1lVGVzdHMudGVzdFN1YmplY3RNZXRhZGF0YUJvdW5kcyIsCiAgICAiRG9jdW1lbnRSYXN0ZXJGcmFtZVRlc3RzLnRlc3RTdXJmYWNlTGF5b3V0VmFsaWRhdGVzR2VvbWV0cnlQcmVjaXNpb25BbmRSZWplY3RzT3ZlcmZsb3dPclBsYW5hciIsCiAgICAiRG9jdW1lbnRSZWNvZ25pdGlvbkNhY2hlVGVzdHMudGVzdEZhaWx1cmVDbGVhcnNQcm9ncmVzc0FuZERpc2NhcmRzUmVxdWVzdHMiLAogICAgIkRvY3VtZW50UmVjb2duaXRpb25DYWNoZVRlc3RzLnRlc3ROZXN0ZWRSZWNvZ25pdGlvbkRvZXNOb3RCb3Jyb3dUaGVBY3RpdmVSZXF1ZXN0cyIsCiAgICAiRG9jdW1lbnRSZWNvZ25pdGlvbkNhY2hlVGVzdHMudGVzdFJldXNlc09ubHlXaXRoaW5PbmVTZXNzaW9uVW50aWxSZXNldCIsCiAgICAiRG9jdW1lbnRSZWNvZ25pdGlvblByb2dyZXNzVGVzdHMudGVzdFByb2dyZXNzQ29hbGVzY2luZ0ZyYW1lcmF0ZUludmFsaWRGaWx0ZXJBbmRDYW5jZWxsYXRpb24iLAogICAgIkRvY3VtZW50UmVjb2duaXplclRlc3RzLnRlc3RBRmFpbGVkVGV4dFJlYWRXYWl0c0ZvclRoZUNvZGVzQW5kQUZhaWxlZENvZGVSZWFkS2VlcHNUaGVUZXh0IiwKICAgICJEb2N1bWVudFJlY29nbml6ZXJUZXN0cy50ZXN0Q2FuY2VsbGF0aW9uc0FyZVJlZ2lzdGVyZWRCZWZvcmVFdmVyeVJlYWRBbmRDbGVhcmVkQWZ0ZXJUaGVSZXN1bHRzIiwKICAgICJEb2N1bWVudFJlY29nbml6ZXJUZXN0cy50ZXN0Q29uZmlkZW5jZUVtcHR5Q29kZXNBbmRJbnZhbGlkR2VvbWV0cnkiLAogICAgIkRvY3VtZW50UmVjb2duaXplclRlc3RzLnRlc3RPYnNlcnZhdGlvbkxpbWl0Q291bnRzVGV4dEFuZENvZGVzVG9nZXRoZXIiLAogICAgIkRvY3VtZW50UmVjb2duaXplclRlc3RzLnRlc3RUZXh0QW5kQ29kZXNPdmVybGFwSW5UaGVpck93blNlc3Npb25zT2ZmVGhlTWFpblRocmVhZCIsCiAgICAiRG9jdW1lbnRSZWNvZ25pemVyVGVzdHMudGVzdFRoZU1haW5UaHJlYWRSZWFkc09uZUJhdGNoQW5kUmV0cmllc0l0c1BhcnRzSW5UaGVTYW1lU2Vzc2lvbiIsCiAgICAiRG9jdW1lbnRSZWNvZ25pemVyVGVzdHMudGVzdFRoZVNlY29uZFBpY3R1cmVJc1JlYWRXaGVuVGhlRmlyc3RGYWlsc09ySXNJbnZhbGlkIiwKICAgICJEb2N1bWVudFJlY29yZHNUZXN0cy50ZXN0Q29udGFjdEZpZWxkUnVsZXNBbmRCaXJ0aGRheUJvdW5kcyIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdERlY29kZWRSZWNvcmRzQ2Fubm90Rm9yZ2VWYWxpZGF0aW9uIiwKICAgICJEb2N1bWVudFJlY29yZHNUZXN0cy50ZXN0SW52YWxpZEVuY29kaW5nSXNSZWplY3RlZCIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdE1hcmtzSW5zaWRlT3RoZXJDaGFyYWN0ZXJzRG9Ob3RTcGxpdEZpZWxkcyIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdE92ZXJzaXplZENvbnRhY3RzQXJlUmVqZWN0ZWQiLAogICAgIkRvY3VtZW50UmVjb3Jkc1Rlc3RzLnRlc3RQYXJhbWV0ZXJEb3RLZWVwc1RoZVByb3BlcnR5QW5kRW1wdHlOYW1lRG9lc05vdEVyYXNlRm9ybWF0dGVkTmFtZSIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdFBob3RvRG9lc05vdENoYW5nZVRoZUNvbnRhY3QiLAogICAgIkRvY3VtZW50UmVjb3Jkc1Rlc3RzLnRlc3RQcmV2aWV3c0FuZEljb25SZXF1ZXN0c0tlZXBUaGVpck1lc3NhZ2VGb3JtYXQiLAogICAgIkRvY3VtZW50UmVjb3Jkc1Rlc3RzLnRlc3RRdW90ZWRQcmludGFibGVMaW5lQnJlYWtzS2VlcFNwYWNlc0FuZFNwbGl0RXNjYXBlcyIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdFF1b3RlZFByaW50YWJsZVVzZXNUaGVOYW1lZENoYXJzZXQiLAogICAgIkRvY3VtZW50UmVjb3Jkc1Rlc3RzLnRlc3RRdW90ZWRQcmludGFibGVXaXRob3V0QUNoYXJzZXRQcmVmZXJzVVRGOCIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdFJlYWRhYmxlVGV4dElzTm90RGVjb2RlZEFnYWluIiwKICAgICJEb2N1bWVudFJlY29yZHNUZXN0cy50ZXN0UnVuUGFzdFJldHVybmVkVGV4dElzUmVqZWN0ZWQiLAogICAgIkRvY3VtZW50UmVjb3Jkc1Rlc3RzLnRlc3RTdWJqZWN0Q3JvcFBhY2tzUkdCQVdpdGhvdXRSb3dQYWRkaW5nIiwKICAgICJEb2N1bWVudFJlY29yZHNUZXN0cy50ZXN0U3ViamVjdFNlbGVjdGlvbkZsaXBzVGhlTWFza0FuZEZhbGxzQmFja1RvQWxsSW5zdGFuY2VzIiwKICAgICJEb2N1bWVudFJlY29yZHNUZXN0cy50ZXN0U3ViamVjdHNOZWVkQW5BcmVhSW5zaWRlVGhlUGljdHVyZSIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdFRleHRSZXBseVJlamVjdHNVbnNhZmVBdHRyaWJ1dGVzQW5kS2VlcHNBbGxvd2VkT25lcyIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdFZDYXJkQWxsb3dzU3BhY2VzQWZ0ZXJJdHNNYXJrcyIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdFZDYXJkVW5mb2xkc1VURjhDaGFyYWN0ZXJzV2l0aG91dEFjY2VwdGluZ0ludmFsaWRCeXRlcyIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdFZhbGlkVkNhcmRBY2NlcHRzTGluZUVuZGluZ3NGb2xkaW5nRXNjYXBlc0FuZEZvcm1hdHRlZE5hbWUiLAogICAgIkRvY3VtZW50UmVjb3Jkc1Rlc3RzLnRlc3RWYWxpZFZDYXJkS2VlcHNEaXNwbGF5ZWRGaWVsZHMiLAogICAgIkRvY3VtZW50UmVxdWVzdFRlc3RzLnRlc3RJbWFnZUFuZFBheWxvYWRBcmVDaGVja2VkVG9nZXRoZXIiLAogICAgIkRvY3VtZW50UmVxdWVzdFRlc3RzLnRlc3RQaXhlbEJ1ZGdldFJlamVjdHNJbnZhbGlkQW5kT3ZlcnNpemVkTGF5b3V0cyIsCiAgICAiRG9jdW1lbnRSZXF1ZXN0VGVzdHMudGVzdFBpeGVsQnVkZ2V0Um91bmRzRWFjaEFsbG9jYXRpb25TZXBhcmF0ZWx5IiwKICAgICJEb2N1bWVudFJlcXVlc3RUZXN0cy50ZXN0U3ViamVjdEFuZFRleHRMaW1pdHMiLAogICAgIkRvY3VtZW50UmVxdWVzdFRlc3RzLnRlc3RXYXJtdXBBbmRQREZSZXF1ZXN0c1N0YXlPblRoZWlyTGFuZXMiLAogICAgIkRvY3VtZW50UmljaFRleHRJbXBvcnRUZXN0cy50ZXN0QXR0YWNobWVudHNLZWVwT25seUFGaWxlTmFtZUFuZEFuVW5yZWFkYWJsZU9uZVJlamVjdHNUaGVUZXh0IiwKICAgICJEb2N1bWVudFJpY2hUZXh0SW1wb3J0VGVzdHMudGVzdENvbG9yc0FyZUNsYW1wZWRBbmRMaW1pdHNSZWplY3RJbnN0ZWFkT2ZUcnVuY2F0aW5nIiwKICAgICJEb2N1bWVudFJpY2hUZXh0SW1wb3J0VGVzdHMudGVzdFJlYWRlcnNBcmVUcmllZE9ubHlGb3JOYXRpdmVGb3JtYXRzV2l0aGluVGhlaXJCdWRnZXQiLAogICAgIkRvY3VtZW50UmljaFRleHRJbXBvcnRUZXN0cy50ZXN0U2FuaXRpemVkVGV4dExvc2VzQXR0YWNobWVudHNQbGFjZWhvbGRlcnNBbmRVbnNhZmVMaW5rcyIsCiAgICAiRG9jdW1lbnRTdWJqZWN0TGlmdFRlc3RzLnRlc3RBUGljdHVyZVdpdGhvdXRBU3ViamVjdElzRW1wdHkiLAogICAgIkRvY3VtZW50U3ViamVjdExpZnRUZXN0cy50ZXN0VGhlUG9pbnRTZWxlY3RzQW5JbnN0YW5jZUFuZEl0c1BpeGVsc0FyZUNyb3BwZWQiLAogICAgIkRvY3VtZW50U3ViamVjdExpZnRUZXN0cy50ZXN0VW51c2FibGVQaXhlbHNGYWlsV2l0aG91dEJlaW5nQ29waWVkIiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdEJsYW5rTGluZXNGcm9tTGluZUJyZWFrc0FyZUtlcHQiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0QnJhY2tldHNCZWZvcmVBbklubGluZUxpbmtTdGF5T3V0T2ZJdHNUZXh0IiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdENoYXJhY3RlclJlZmVyZW5jZXNGb2xsb3dUaGVIVE1MU3RhbmRhcmQiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0Q2xvc2VkRWxlbWVudHNUYWtlVGhlaXJMaW5rQW5kU3R5bGVXaXRoVGhlbSIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RDbG9zaW5nVGFnc1BvcE9ubHlNYXRjaGluZ0VsZW1lbnRzIiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdERvdWJsZVVuZGVyc2NvcmVzSW5zaWRlTmFtZXNBbmRMaW5rc1N0YXkiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0RmVuY2VkQ29kZVRyaW1zQ29tcGxldGVMaW5lRW5kaW5ncyIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RIVE1MQ2xvc2luZ1RhZ0F0dHJpYnV0ZXNIaWRkZW5DYXNlQW5kRW50aXR5RmFzdFBhdGgiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0SFRNTFNraXBwZWRBdHRyaWJ1dGVzQW5kU2luZ2xlUGFzc0FuY2hvclBhcnNpbmciLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0SGVhZEVuZHNBdEJvZHlXaXRob3V0SGVhZENsb3NlIiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdEhlYWRTa2lwc1RoZUNvbnRlbnRzT2ZJdHNTY3JpcHRzU3R5bGVzQW5kVGl0bGUiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0SGlkZGVuRWxlbWVudHNTdGF5T3V0T2ZUaGVUZXh0IiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdEhvc3RWYWxpZGF0aW9uUmVqZWN0c0F0dGFjaG1lbnRzQW5kVW5zYWZlU2NoZW1lcyIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RJbmRlbnRlZE1hcmt1cERvZXNOb3RJbmRlbnRUaGVUZXh0IiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdElubGluZUxpbmtLZWVwc1BhcmVudGhlc2VzSW5JdHNEZXN0aW5hdGlvbiIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RJbmxpbmVNYXJrZG93bldhbnRzUGFnZUFuZEZvcm11bGFGYXN0UGF0aHMiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0SW5saW5lTWFya2Rvd25XYW50c1BhZ2VLZWVwc0l0c0xpbmVCcmVha3MiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0SW5saW5lU3R5bGVzRGVjaWRlQXNJbkFCcm93c2VyIiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdExpbmVCcmVha0FkZGVkQnlDb3B5aW5nSXNOb3RBQmxhbmtMaW5lIiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdExvY2tkb3duS2VlcHNDb2RlQXNXcml0dGVuIiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdExvY2tkb3duTWFya2Rvd25QYXJzZURyb3BzTGlua3NBbmRLZWVwc0xhYmVscyIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RMb2NrZG93blJlcGxhY2VzTGlua3NXaXRoUGFyZW50aGVzZXNXaG9sZSIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RMb2NrZG93blJld3JpdGVzSW1hZ2VzQW5kSG9zdHMiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0TG9ja2Rvd25VbmVzY2FwZUFuZE1heGltdW1SdW5zQm91bmRhcnkiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0TG9uZ1N0eWxlZE1hcmt1cEtlZXBzSXRzVGV4dCIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RNYW55QnJhY2tldHNCZWZvcmVBbklubGluZUxpbmtBcmVSZWFkT25jZSIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RPcHRpb25hbExpc3RJdGVtRW5kVGFnc1N0YXlXaXRoaW5OZXN0aW5nTGltaXQiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0UXVvdGVzSW5zaWRlVW5xdW90ZWRBdHRyaWJ1dGVzQXJlT3JkaW5hcnkiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0UmVwcmVzZW50YXRpdmVNYXJrZG93bktlZXBzSW5saW5lTWFya3VwIiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdFJlcHJlc2VudGF0aXZlU2FuaXRpemVkSFRNTEtlZXBzVGV4dEFuZFNhZmVMaW5rcyIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RTYW5pdGl6ZWRIVE1MRHJvcHNFeHRlcm5hbFJlc291cmNlc0FuZEVtYmVkZGVkQ29udGVudCIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RTbGFzaE9uQW5jaG9yc0tlZXBzVGhlTGluayIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RVbmNsb3NlZEZvcm1hdHRpbmdJc0tlcHRXaXRob3V0TmVzdGluZ0RlZXBlciIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RVbmNsb3NlZFRhZ3NTdGF5TGluZWFyIiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdFdoaXRlU3BhY2VTdHlsZXNLZWVwU3BhY2VzQW5kTGluZXMiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0V29yZE1hcmt1cERvZXNOb3RMZWFrT3JTd2FsbG93VGV4dCIsCiAgICAiRG9jdW1lbnRUZXh0U3BhblRlc3RzLnRlc3RJbnZhbGlkUnVuc0hhdmVOb1NwYW5zIiwKICAgICJEb2N1bWVudFRleHRTcGFuVGVzdHMudGVzdFNwYW5zQ292ZXJTdHlsZWRBbmRQbGFpblRleHQiLAogICAgIkRvY3VtZW50VGV4dFNwYW5UZXN0cy50ZXN0VGV4dFdpdGhvdXRSdW5zSXNPbmVTcGFuQW5kRW1wdHlUZXh0SGFzTm9uZSIsCiAgICAiRG9jdW1lbnRUZXh0V2lyZVRlc3RzLnRlc3RTdHJpbmdzQ29tZUJhY2tBc1RoZXlXZXJlV3JpdHRlbldpdGhBQnl0ZU9yZGVyTWFya0FueXdoZXJlIiwKICAgICJEb2N1bWVudFRleHRXaXJlVGVzdHMudGVzdFN0eWxlc1N1cnZpdmVUaGVXaXJlIiwKICAgICJEb2N1bWVudFRleHRXaXJlVGVzdHMudGVzdFVua25vd25TdHlsZXNBcmVSZWplY3RlZCIsCiAgICAiRG9jdW1lbnRXYXJtdGhSdWxlc1Rlc3RzLnRlc3RBTG9zdEhlbHBlcklzV2FybWVkQWdhaW5BZnRlckRvdWJsaW5nRGVsYXlzIiwKICAgICJEb2N1bWVudFdhcm10aFJ1bGVzVGVzdHMudGVzdENhbGxlcnNXaXRoT3RoZXJQYXJ0c0FyZVdhcm1lZE5leHQiLAogICAgIkRvY3VtZW50V2FybXRoUnVsZXNUZXN0cy50ZXN0SG9sZHNTaGFyZU9uZUxlYXNlVW50aWxUaGVMYXN0T25lRW5kcyIsCiAgICAiRG9jdW1lbnRXYXJtdGhSdWxlc1Rlc3RzLnRlc3ROb3RoaW5nSXNTZW50V2l0aG91dEFNZXNzYWdlIiwKICAgICJEb2N1bWVudFdhcm10aFJ1bGVzVGVzdHMudGVzdE9uZVJlcXVlc3RBbnN3ZXJzRXZlcnlDYWxsZXJBbmRPbmx5UERGUHJlcGFyZXNUaGVEaXNwbGF5UHJvZmlsZSIsCiAgICAiRG9jdW1lbnRXYXJtdGhSdWxlc1Rlc3RzLnRlc3RPbmx5T25lUmV0cnlXYWl0c0FuZENhbGxlcnNEb05vdFdhaXRGb3JJdCIsCiAgICAiRG9jdW1lbnRXYXJtdGhSdWxlc1Rlc3RzLnRlc3RTaXhGYWlsdXJlc1N0b3BXYXJtaW5nQnV0Q2FuY2VsbGVkQW5kUmVmdXNlZFJlcXVlc3RzRG9Ob3RDb3VudCIsCiAgICAiRG9jdW1lbnRXYXJtdGhSdWxlc1Rlc3RzLnRlc3RUaGVTZXZlbnRlZW50aFdhaXRpbmdDYWxsZXJJc1JlZnVzZWQiLAogICAgIkRvY3VtZW50V2FybXRoUnVsZXNUZXN0cy50ZXN0WWllbGRDYW5jZWxzVGhlUnVubmluZ1dhcm1VcCIKICBdLAogICJleHBlY3RlZF9jYW5vbmljYWxfbmFtZXMiOiBbCiAgICAiRG9jdW1lbnRCdWRnZXRUZXN0cy50ZXN0Q291bnRBbmRCeXRlc0FyZUxpbWl0ZWRBbmRSZWxlYXNlZCIsCiAgICAiRG9jdW1lbnRCdWRnZXRUZXN0cy50ZXN0T25seVRoZUxhc3RBbGxvd2VkV2FybVVwRmFpbHVyZUNsb3Nlc1RoZUJ1ZGdldCIsCiAgICAiRG9jdW1lbnRCdWRnZXRUZXN0cy50ZXN0VGhyZWFkc05ldmVyUGFzc1RoZUxpbWl0cyIsCiAgICAiRG9jdW1lbnRDYW5jZWxsYXRpb25UZXN0cy50ZXN0QW5BY3Rpb25JbnN0YWxsZWRXaGlsZUNhbmNlbGxpbmdSdW5zRXhhY3RseU9uY2UiLAogICAgIkRvY3VtZW50Q2FuY2VsbGF0aW9uVGVzdHMudGVzdFRoZUxhdGVzdEFjdGlvblJ1bnNPbmNlQW5kQUxhdGVBY3Rpb25SdW5zQXRPbmNlIiwKICAgICJEb2N1bWVudENvbnRhY3RDYWNoZVRlc3RzLnRlc3RDb250YWN0Q2FjaGVCb3VuZHNFeHBpcnlWYWxpZGF0aW9uQW5kQ29uY3VycmVuY3kiLAogICAgIkRvY3VtZW50Q29udGFjdFByZWZldGNoVGVzdHMudGVzdENvbnRhY3RSZXF1ZXN0c0NvYWxlc2NlQ2FuY2VsUmV0cnlCb3VuZEFuZFJlbGVhc2VPblRlYXJkb3duIiwKICAgICJEb2N1bWVudENvbnRhY3RQcmVmZXRjaFRlc3RzLnRlc3RQcmVmZXRjaFJvd1ByZXBhcmF0aW9uQ29hbGVzY2luZ0JvdW5kc0NhbmNlbGxhdGlvbkFuZFdhcm10aExpZmV0aW1lIiwKICAgICJEb2N1bWVudFdhcm10aFJ1bGVzVGVzdHMudGVzdEFMb3N0SGVscGVySXNXYXJtZWRBZ2FpbkFmdGVyRG91YmxpbmdEZWxheXMiLAogICAgIkRvY3VtZW50V2FybXRoUnVsZXNUZXN0cy50ZXN0Q2FsbGVyc1dpdGhPdGhlclBhcnRzQXJlV2FybWVkTmV4dCIsCiAgICAiRG9jdW1lbnRXYXJtdGhSdWxlc1Rlc3RzLnRlc3RIb2xkc1NoYXJlT25lTGVhc2VVbnRpbFRoZUxhc3RPbmVFbmRzIiwKICAgICJEb2N1bWVudFdhcm10aFJ1bGVzVGVzdHMudGVzdE5vdGhpbmdJc1NlbnRXaXRob3V0QU1lc3NhZ2UiLAogICAgIkRvY3VtZW50V2FybXRoUnVsZXNUZXN0cy50ZXN0T25lUmVxdWVzdEFuc3dlcnNFdmVyeUNhbGxlckFuZE9ubHlQREZQcmVwYXJlc1RoZURpc3BsYXlQcm9maWxlIiwKICAgICJEb2N1bWVudFdhcm10aFJ1bGVzVGVzdHMudGVzdE9ubHlPbmVSZXRyeVdhaXRzQW5kQ2FsbGVyc0RvTm90V2FpdEZvckl0IiwKICAgICJEb2N1bWVudFdhcm10aFJ1bGVzVGVzdHMudGVzdFNpeEZhaWx1cmVzU3RvcFdhcm1pbmdCdXRDYW5jZWxsZWRBbmRSZWZ1c2VkUmVxdWVzdHNEb05vdENvdW50IiwKICAgICJEb2N1bWVudFdhcm10aFJ1bGVzVGVzdHMudGVzdFRoZVNldmVudGVlbnRoV2FpdGluZ0NhbGxlcklzUmVmdXNlZCIsCiAgICAiRG9jdW1lbnRXYXJtdGhSdWxlc1Rlc3RzLnRlc3RZaWVsZENhbmNlbHNUaGVSdW5uaW5nV2FybVVwIiwKICAgICJEb2N1bWVudEltcG9ydGVyVGVzdHMudGVzdENvbnRhY3RLZWVwc0l0c0ZpZWxkc0FuZFRoZUdpdmVuUGhvbmVGb3JtYXQiLAogICAgIkRvY3VtZW50SW1wb3J0ZXJUZXN0cy50ZXN0RXhjZXNzaXZlTmVzdGluZ0lzUmVqZWN0ZWQiLAogICAgIkRvY3VtZW50SW1wb3J0ZXJUZXN0cy50ZXN0Rm9ybWF0c1dpdGhvdXRBUG9ydGFibGVQYXJzZXJBcmVSZWplY3RlZCIsCiAgICAiRG9jdW1lbnRJbXBvcnRlclRlc3RzLnRlc3RIVE1MS2VlcHNUZXh0QW5kRHJvcHNPdXRzaWRlUmVzb3VyY2VzIiwKICAgICJEb2N1bWVudEltcG9ydGVyVGVzdHMudGVzdEhUTUxUYWJsZUtlZXBzQ2VsbEFuZFJvd0JvdW5kYXJpZXMiLAogICAgIkRvY3VtZW50SW1wb3J0ZXJUZXN0cy50ZXN0SW52YWxpZEVuY29kaW5nSXNSZWplY3RlZCIsCiAgICAiRG9jdW1lbnRJbXBvcnRlclRlc3RzLnRlc3RMb2NrZG93bktlZXBzTGFiZWxzQW5kTm9MaW5rcyIsCiAgICAiRG9jdW1lbnRJbXBvcnRlclRlc3RzLnRlc3RNYWxmb3JtZWRSZXF1ZXN0c0FyZVJlamVjdGVkIiwKICAgICJEb2N1bWVudEltcG9ydGVyVGVzdHMudGVzdE1hcmtkb3duS2VlcHNJdHNFbnRpdGllc0FuZEZvcm1hdCIsCiAgICAiRG9jdW1lbnRJbXBvcnRlclRlc3RzLnRlc3RPdmVyc2l6ZWRDb250YWN0c0FyZVJlamVjdGVkIiwKICAgICJEb2N1bWVudEltcG9ydGVyVGVzdHMudGVzdFJpY2hUZXh0SXNSZWFkV2l0aG91dEFwcEtpdCIsCiAgICAiRG9jdW1lbnRQaWN0dXJlUmVuZGVyZXJUZXN0cy50ZXN0QUJvdW5kZWRQcmV2aWV3Rml0c0l0c0JveEFuZE5ldmVyRXhjZWVkc0l0IiwKICAgICJEb2N1bWVudFBpY3R1cmVSZW5kZXJlclRlc3RzLnRlc3RBUGFnZUlzU2VsZWN0ZWRXaXRoaW5UaGVEb2N1bWVudEFuZERlc2NyaWJlZEJ5SXRzQ29udGVudHMiLAogICAgIkRvY3VtZW50UGljdHVyZVJlbmRlcmVyVGVzdHMudGVzdEFSZWNlaXZlZERvY3VtZW50TmVlZHNBU2lnbmF0dXJlUGFnZXNBbmRBRHJhd2FibGVTaXplIiwKICAgICJEb2N1bWVudFBpY3R1cmVSZW5kZXJlclRlc3RzLnRlc3RBbkljb25GYWxsc0JhY2tUb1RoZVZlY3RvclJlYWRlck9ubHlXaGVuQWxsb3dlZCIsCiAgICAiRG9jdW1lbnRQaWN0dXJlUmVuZGVyZXJUZXN0cy50ZXN0T25seUF0dGFjaG1lbnRzTmFtZWRBc0ltYWdlc1RoYXRBcmVOb3RCaXRtYXBzR2V0QVByZXZpZXciLAogICAgIkRvY3VtZW50UGljdHVyZVJlbmRlcmVyVGVzdHMudGVzdE9ubHlMYXJnZVZlY3RvcnNBcmVTY2FsZWREb3duVG9UaGVQaXhlbExpbWl0IiwKICAgICJEb2N1bWVudFByZXZpZXdEaXNwYXRjaGVyVGVzdHMudGVzdENhbmNlbGxhdGlvbkRyb3BzTGF0ZVJlcGxpZXNBbmRSZWxlYXNlc1RoZUlucHV0IiwKICAgICJEb2N1bWVudFByZXZpZXdEaXNwYXRjaGVyVGVzdHMudGVzdFByZXBhcmVkQ29tbWFuZHNBbmRQYWdlQm91bmRzIiwKICAgICJEb2N1bWVudFByZXZpZXdEaXNwYXRjaGVyVGVzdHMudGVzdFJlY29nbml0aW9uQ2hlY2tzUGl4ZWxzUHJvZ3Jlc3NBbmRPYnNlcnZhdGlvbnMiLAogICAgIkRvY3VtZW50UHJldmlld0Rpc3BhdGNoZXJUZXN0cy50ZXN0VW5hdmFpbGFibGVQcm92aWRlcnNBbmRTdWJqZWN0Qm91bmRzIiwKICAgICJEb2N1bWVudFByZXZpZXdEaXNwYXRjaGVyVGVzdHMudGVzdFZlY3RvckFuZFdhbGxwYXBlclVzZVRoZUJvdW5kZWRXaXJlRm9ybWF0cyIsCiAgICAiRG9jdW1lbnRSZWNvZ25pdGlvbkNhY2hlVGVzdHMudGVzdEZhaWx1cmVDbGVhcnNQcm9ncmVzc0FuZERpc2NhcmRzUmVxdWVzdHMiLAogICAgIkRvY3VtZW50UmVjb2duaXRpb25DYWNoZVRlc3RzLnRlc3ROZXN0ZWRSZWNvZ25pdGlvbkRvZXNOb3RCb3Jyb3dUaGVBY3RpdmVSZXF1ZXN0cyIsCiAgICAiRG9jdW1lbnRSZWNvZ25pdGlvbkNhY2hlVGVzdHMudGVzdFJldXNlc09ubHlXaXRoaW5PbmVTZXNzaW9uVW50aWxSZXNldCIsCiAgICAiRG9jdW1lbnRSZWNvZ25pdGlvblByb2dyZXNzVGVzdHMudGVzdFByb2dyZXNzQ29hbGVzY2luZ0ZyYW1lcmF0ZUludmFsaWRGaWx0ZXJBbmRDYW5jZWxsYXRpb24iLAogICAgIkRvY3VtZW50UmVjb2duaXplclRlc3RzLnRlc3RBRmFpbGVkVGV4dFJlYWRXYWl0c0ZvclRoZUNvZGVzQW5kQUZhaWxlZENvZGVSZWFkS2VlcHNUaGVUZXh0IiwKICAgICJEb2N1bWVudFJlY29nbml6ZXJUZXN0cy50ZXN0Q2FuY2VsbGF0aW9uc0FyZVJlZ2lzdGVyZWRCZWZvcmVFdmVyeVJlYWRBbmRDbGVhcmVkQWZ0ZXJUaGVSZXN1bHRzIiwKICAgICJEb2N1bWVudFJlY29nbml6ZXJUZXN0cy50ZXN0Q29uZmlkZW5jZUVtcHR5Q29kZXNBbmRJbnZhbGlkR2VvbWV0cnkiLAogICAgIkRvY3VtZW50UmVjb2duaXplclRlc3RzLnRlc3RPYnNlcnZhdGlvbkxpbWl0Q291bnRzVGV4dEFuZENvZGVzVG9nZXRoZXIiLAogICAgIkRvY3VtZW50UmVjb2duaXplclRlc3RzLnRlc3RUZXh0QW5kQ29kZXNPdmVybGFwSW5UaGVpck93blNlc3Npb25zT2ZmVGhlTWFpblRocmVhZCIsCiAgICAiRG9jdW1lbnRSZWNvZ25pemVyVGVzdHMudGVzdFRoZU1haW5UaHJlYWRSZWFkc09uZUJhdGNoQW5kUmV0cmllc0l0c1BhcnRzSW5UaGVTYW1lU2Vzc2lvbiIsCiAgICAiRG9jdW1lbnRSZWNvZ25pemVyVGVzdHMudGVzdFRoZVNlY29uZFBpY3R1cmVJc1JlYWRXaGVuVGhlRmlyc3RGYWlsc09ySXNJbnZhbGlkIiwKICAgICJEb2N1bWVudFJpY2hUZXh0SW1wb3J0VGVzdHMudGVzdEF0dGFjaG1lbnRzS2VlcE9ubHlBRmlsZU5hbWVBbmRBblVucmVhZGFibGVPbmVSZWplY3RzVGhlVGV4dCIsCiAgICAiRG9jdW1lbnRSaWNoVGV4dEltcG9ydFRlc3RzLnRlc3RDb2xvcnNBcmVDbGFtcGVkQW5kTGltaXRzUmVqZWN0SW5zdGVhZE9mVHJ1bmNhdGluZyIsCiAgICAiRG9jdW1lbnRSaWNoVGV4dEltcG9ydFRlc3RzLnRlc3RSZWFkZXJzQXJlVHJpZWRPbmx5Rm9yTmF0aXZlRm9ybWF0c1dpdGhpblRoZWlyQnVkZ2V0IiwKICAgICJEb2N1bWVudFJpY2hUZXh0SW1wb3J0VGVzdHMudGVzdFNhbml0aXplZFRleHRMb3Nlc0F0dGFjaG1lbnRzUGxhY2Vob2xkZXJzQW5kVW5zYWZlTGlua3MiLAogICAgIkRvY3VtZW50U3ViamVjdExpZnRUZXN0cy50ZXN0QVBpY3R1cmVXaXRob3V0QVN1YmplY3RJc0VtcHR5IiwKICAgICJEb2N1bWVudFN1YmplY3RMaWZ0VGVzdHMudGVzdFRoZVBvaW50U2VsZWN0c0FuSW5zdGFuY2VBbmRJdHNQaXhlbHNBcmVDcm9wcGVkIiwKICAgICJEb2N1bWVudFN1YmplY3RMaWZ0VGVzdHMudGVzdFVudXNhYmxlUGl4ZWxzRmFpbFdpdGhvdXRCZWluZ0NvcGllZCIsCiAgICAiRG9jdW1lbnRJbXBvcnRNZXNzYWdlc1Rlc3RzLnRlc3RBUnVuUGFzdFRoZVJldHVybmVkVGV4dElzUmVqZWN0ZWQiLAogICAgIkRvY3VtZW50SW1wb3J0TWVzc2FnZXNUZXN0cy50ZXN0Q29udGFjdFJlcGxpZXNSZWplY3RGb3JnZWRGaWVsZHMiLAogICAgIkRvY3VtZW50SW1wb3J0TWVzc2FnZXNUZXN0cy50ZXN0Rm9yZ2VkSW5saW5lTWFya2Rvd25Jc1JlamVjdGVkIiwKICAgICJEb2N1bWVudEltcG9ydE1lc3NhZ2VzVGVzdHMudGVzdEZvcmdlZFJlcXVlc3RzQXJlUmVqZWN0ZWQiLAogICAgIkRvY3VtZW50SW1wb3J0TWVzc2FnZXNUZXN0cy50ZXN0SW5saW5lTWFya2Rvd25LZWVwc0V2ZXJ5RW50aXR5QW5kUmVqZWN0c0V2ZXJ5VHJ1bmNhdGlvbiIsCiAgICAiRG9jdW1lbnRJbXBvcnRNZXNzYWdlc1Rlc3RzLnRlc3RSZXBsaWVzTXVzdEFuc3dlclRoZWlyUmVxdWVzdCIsCiAgICAiRG9jdW1lbnRJbXBvcnRNZXNzYWdlc1Rlc3RzLnRlc3RSZXF1ZXN0c0tlZXBUaGVpclZhbHVlc0FuZFJlamVjdEV2ZXJ5VHJ1bmNhdGlvbiIsCiAgICAiRG9jdW1lbnRJbXBvcnRNZXNzYWdlc1Rlc3RzLnRlc3RSZXF1ZXN0c091dHNpZGVUaGVSdWxlc0FyZU5ldmVyU2VudCIsCiAgICAiRG9jdW1lbnRQREZXaXJlVGVzdHMudGVzdE1heGltdW1UZXh0QW5kTm9uemVyb0RhdGFTdGFydEluZGV4IiwKICAgICJEb2N1bWVudFBERldpcmVUZXN0cy50ZXN0UERGUmVwbHlIYXNGaXhlZFNjYWxhck92ZXJoZWFkQW5kRXhhY3RVbmljb2RlUm91bmRUcmlwIiwKICAgICJEb2N1bWVudFBERldpcmVUZXN0cy50ZXN0UmVqZWN0c0ludmFsaWRTY2FsYXJzQW5kVGV4dEJlZm9yZUVuY29kaW5nIiwKICAgICJEb2N1bWVudFBERldpcmVUZXN0cy50ZXN0UmVqZWN0c1RydW5jYXRlZFRyYWlsaW5nT3JJbnZhbGlkUERGTWV0YWRhdGEiLAogICAgIkRvY3VtZW50UmFzdGVyRnJhbWVUZXN0cy50ZXN0RmF2aWNvbldpcmVVc2VzQm91bmRlZFJhd0J5dGVzQW5kUmVqZWN0c1RydW5jYXRpb24iLAogICAgIkRvY3VtZW50UmFzdGVyRnJhbWVUZXN0cy50ZXN0TmF0dXJhbFJlcGx5UmVqZWN0c1Nob3J0UGl4ZWxzQW5kRm9yZ2VkTGVuZ3RocyIsCiAgICAiRG9jdW1lbnRSYXN0ZXJGcmFtZVRlc3RzLnRlc3RSYXN0ZXJIZWFkZXJLZWVwc0l0c0J5dGVzQW5kUm91bmRUcmlwcyIsCiAgICAiRG9jdW1lbnRSYXN0ZXJGcmFtZVRlc3RzLnRlc3RSYXN0ZXJIZWFkZXJSZWplY3RzVHJ1bmNhdGVkTWlzbWF0Y2hlZEFuZE92ZXJzaXplZEZyYW1lcyIsCiAgICAiRG9jdW1lbnRSYXN0ZXJGcmFtZVRlc3RzLnRlc3RSZWFkZXJIYW5kbGVzU2xpY2VzQW5kSW5jb21wbGV0ZUZpZWxkcyIsCiAgICAiRG9jdW1lbnRSYXN0ZXJGcmFtZVRlc3RzLnRlc3RSZWNvZ25pdGlvblJlcGx5UmVqZWN0c0V4Y2Vzc0FuZE5vbmZpbml0ZU9ic2VydmF0aW9ucyIsCiAgICAiRG9jdW1lbnRSYXN0ZXJGcmFtZVRlc3RzLnRlc3RTdWJqZWN0TWV0YWRhdGFCb3VuZHMiLAogICAgIkRvY3VtZW50UmFzdGVyRnJhbWVUZXN0cy50ZXN0U3VyZmFjZUxheW91dFZhbGlkYXRlc0dlb21ldHJ5UHJlY2lzaW9uQW5kUmVqZWN0c092ZXJmbG93T3JQbGFuYXIiLAogICAgIkRvY3VtZW50VGV4dFdpcmVUZXN0cy50ZXN0U3RyaW5nc0NvbWVCYWNrQXNUaGV5V2VyZVdyaXR0ZW5XaXRoQUJ5dGVPcmRlck1hcmtBbnl3aGVyZSIsCiAgICAiRG9jdW1lbnRUZXh0V2lyZVRlc3RzLnRlc3RTdHlsZXNTdXJ2aXZlVGhlV2lyZSIsCiAgICAiRG9jdW1lbnRUZXh0V2lyZVRlc3RzLnRlc3RVbmtub3duU3R5bGVzQXJlUmVqZWN0ZWQiLAogICAgIkRvY3VtZW50UHJvY2Vzc1Rlc3RzLnRlc3RBQ2FuY2VsbGVkUmVxdWVzdFN0YXlzU2lsZW50QW5kVGhlSGVscGVyR29lc09uIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0QUtpbGxlZEhlbHBlckZhaWxzSXRzUmVxdWVzdEFuZFRoZU5leHRPbmVTdGFydHNBZ2FpbiIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdEFMaWJyZU9mZmljZUV4cG9ydFdpdGhBblVudXNlZFN5bWJvbEZvbnRBbmRBblVubmFtZWRPbmVDb21lc1Rocm91Z2giLAogICAgIkRvY3VtZW50UHJvY2Vzc1Rlc3RzLnRlc3RBUHJvZ3JhbU91dHNpZGVUaGVTYW5kYm94UmVmdXNlc1RvUnVuQW5kQU1pc3NpbmdPbmVJc1VuYXZhaWxhYmxlIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0QWRhbTdJY29uUmVjb25zdHJ1Y3RzRmlsdGVyZWRQYXNzZXNBbmRQYWNrZWRQYWxldHRlUm93cyIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdENvbnRhY3RQaG9uZXNVc2VUaGVTYW1lRm9ybWF0dGluZ0FuZEtlZXBVbnBhcnNlYWJsZVZhbHVlcyIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdERhbWFnZWRBbmRPdmVyc2l6ZWRQaG9uZXNBcmVSZWZ1c2VkQW5kVGhlSGVscGVyS2VlcHNSdW5uaW5nIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0RGFtYWdlZElucHV0SXNSZWZ1c2VkQW5kVGhlSGVscGVyS2VlcHNSdW5uaW5nIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0RXZlcnlDcmFzaExvc2VzT25lUmVxdWVzdEFuZE5vdGhpbmdJc1NlbnRBZ2FpbiIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdEZhdmljb25LZWVwc05hdGl2ZVBpeGVsc1Rocm91Z2hUaGVJbWFnZUltcG9ydGVyIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0Rm9ybXVsYXNHb1dpdGhvdXRQaWN0dXJlc1doZW5UaGVGb250SXNNaXNzaW5nIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0SG9zdGlsZU1hcmtkb3duUGFnZXNMZWF2ZVRoZUhlbHBlclJ1bm5pbmciLAogICAgIkRvY3VtZW50UHJvY2Vzc1Rlc3RzLnRlc3RJY29uQm91bmRzQW5kUmVjb3ZlcnlJblRoZVNhbWVIZWxwZXIiLAogICAgIkRvY3VtZW50UHJvY2Vzc1Rlc3RzLnRlc3RJbnB1dEFib3ZlVGhlTGltaXROZXZlclJlYWNoZXNBSGVscGVyIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0SW52YWxpZFBOR1Bhc3Nlc0FyZVJlamVjdGVkQW5kVGhlTmV4dEljb25TdGlsbExvYWRzIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0UGFnZXNXaXRoVG9vTWFueUZvcm11bGFQaWN0dXJlc0FyZVJlZnVzZWRCZWZvcmVUaGV5QXJlRHJhd24iLAogICAgIkRvY3VtZW50UHJvY2Vzc1Rlc3RzLnRlc3RQYWxldHRlSWNvblJvd3NBcmVQYWRkZWRBbmRJbmRpY2VzTXVzdEV4aXN0IiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0UGhvbmVzQXJlRm9ybWF0dGVkVGhyb3VnaEJvdGhQcm9ncmFtcyIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdFFSUmVjb2duaXRpb25UaHJvdWdoVGhlSGVscGVyIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0UmVxdWVzdHNXaXRob3V0QURlY29kZXJBcmVSZWZ1c2VkQW5kTm90UmVtZW1iZXJlZCIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdFJpY2hUZXh0S2VlcHNJdHNTdHlsZXNBbmRPbmx5U2FmZUxpbmtzSW5Cb3RoUHJvZ3JhbXMiLAogICAgIkRvY3VtZW50UHJvY2Vzc1Rlc3RzLnRlc3RSaWNoVGV4dFRoYXRJc0RhbWFnZWRPclRvb0xhcmdlSXNSZWZ1c2VkQW5kVGhlSGVscGVyR29lc09uIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0U2l4dGVlbkJpdEljb25Vc2VzRnVsbFRyYW5zcGFyZW5jeUtleUJlZm9yZVJvdW5kaW5nIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0U2l6ZWRJY29uU2VsZWN0c09uZUZyYW1lQW5kSG9ub3JzVGhlQml0bWFwTWFzayIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdFRleHRUaGF0U3RhcnRzV2l0aEFCeXRlT3JkZXJNYXJrQ29tZXNCYWNrQW5kSXNOb3RSZW1lbWJlcmVkQXNEYW1hZ2VkIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0VGhlQ2xpZW50UmVhZHNNYXJrZG93blBhZ2VzV2l0aEZvcm11bGFzVGhyb3VnaEJvdGhQcm9ncmFtcyIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdFRoZUNsaWVudFJlYWRzVGV4dEFuZENvbnRhY3RzVGhyb3VnaEJvdGhQcm9ncmFtcyIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdFRoZVJpY2hUZXh0RmlsZVByZXZpZXdHZXRzSXRzVGV4dEZyb21UaGVQcm9ncmFtIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0VGhlU2hhcmVkQ2xpZW50VXNlc1RoZUluc3RhbGxlZEhlbHBlciIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdFdhbGxwYXBlckNsaWVudFJlamVjdHNJbnZhbGlkSW5wdXRzV2l0aG91dFN0YXJ0aW5nQUhlbHBlciIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdFdhbGxwYXBlckhhc05vSW5Qcm9jZXNzRmFsbGJhY2tXaGVuVGhlSGVscGVySXNVbmF2YWlsYWJsZSIsCiAgICAiRG9jdW1lbnRQcm9jZXNzVGVzdHMudGVzdFdhbGxwYXBlclBhdHRlcm5TbG90c0FyZVRpbnRlZEFuZE1ldGFkYXRhTWF0Y2hlc1RoZWlyR2VvbWV0cnkiLAogICAgIkRvY3VtZW50UHJvY2Vzc1Rlc3RzLnRlc3RXYWxscGFwZXJSZWZ1c2VzTWFsZm9ybWVkV2lyZUFuZFVuc2FmZUNvbnRlbnRXaXRob3V0TG9zaW5nVGhlSGVscGVyIiwKICAgICJEb2N1bWVudFByb2Nlc3NUZXN0cy50ZXN0V2FsbHBhcGVyU1ZHQW5kR3ppcFJlbmRlclRocm91Z2hCb3RoUHJvZ3JhbXMiLAogICAgIkRvY3VtZW50RmFpbHVyZVBvbGljeVRlc3RzLnRlc3RDb21wbGV0ZVNuYXBzaG90U2tpcHNNaXNzZXNVbnRpbEFub3RoZXJXcml0ZXJDb21taXRzIiwKICAgICJEb2N1bWVudEZhaWx1cmVQb2xpY3lUZXN0cy50ZXN0RnVsbFNuYXBzaG90Q29uc3VsdHNTdG9yZUZvck9sZGVyQW5kRXZpY3RlZEtleXMiLAogICAgIkRvY3VtZW50RmFpbHVyZVBvbGljeVRlc3RzLnRlc3RMZWdhY3lJbXBvcnRSZWplY3RzTWFsZm9ybWVkUmVjb3Jkc0FuZFdhaXRzRm9yUGVyc2lzdGVuY2UiLAogICAgIkRvY3VtZW50RmFpbHVyZVBvbGljeVRlc3RzLnRlc3RVbmF2YWlsYWJsZUxlZGdlclJlY292ZXJzQW5kUmV0cmllc1BlbmRpbmdLZXlzSW5CYXRjaGVzIiwKICAgICJEb2N1bWVudEZhaWx1cmVQb2xpY3lUZXN0cy50ZXN0Vm9sYXRpbGVLZXlzU3Vydml2ZUNhY2hlRXZpY3Rpb25XaXRob3V0QVN0b3JlIiwKICAgICJEb2N1bWVudEZpbGVQcmV2aWV3UG9saWN5VGVzdHMudGVzdEZvcm1hdEZyb21FeHRlbnNpb25BbmRNaW1lVHlwZSIsCiAgICAiRG9jdW1lbnRGaWxlUHJldmlld1BvbGljeVRlc3RzLnRlc3RJbWFnZUJvdW5kc1ZhbGlkYXRpb24iLAogICAgIkRvY3VtZW50RmlsZVByZXZpZXdQb2xpY3lUZXN0cy50ZXN0UmVxdWlyZXNJc29sYXRpb24iLAogICAgIkRvY3VtZW50TWFya2Rvd25UZXh0VGVzdHMudGVzdEJyb2tlblJhbmdlc0FuZFRyZWVzQXJlTm90VmFsaWQiLAogICAgIkRvY3VtZW50TWFya2Rvd25UZXh0VGVzdHMudGVzdFNhbml0aXplZFRleHRIYXNOb0ltYWdlc0FuZE9ubHlTYWZlTGlua3MiLAogICAgIkRvY3VtZW50TWFya2Rvd25UZXh0VGVzdHMudGVzdFRoZVN0b3JlZEZvcm1hdEtlZXBzSXRzS2V5c0FuZENoZWNrc0l0c2VsZkFnYWluIiwKICAgICJEb2N1bWVudFJlY29yZHNUZXN0cy50ZXN0Q29udGFjdEZpZWxkUnVsZXNBbmRCaXJ0aGRheUJvdW5kcyIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdERlY29kZWRSZWNvcmRzQ2Fubm90Rm9yZ2VWYWxpZGF0aW9uIiwKICAgICJEb2N1bWVudFJlY29yZHNUZXN0cy50ZXN0SW52YWxpZEVuY29kaW5nSXNSZWplY3RlZCIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdE1hcmtzSW5zaWRlT3RoZXJDaGFyYWN0ZXJzRG9Ob3RTcGxpdEZpZWxkcyIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdE92ZXJzaXplZENvbnRhY3RzQXJlUmVqZWN0ZWQiLAogICAgIkRvY3VtZW50UmVjb3Jkc1Rlc3RzLnRlc3RQYXJhbWV0ZXJEb3RLZWVwc1RoZVByb3BlcnR5QW5kRW1wdHlOYW1lRG9lc05vdEVyYXNlRm9ybWF0dGVkTmFtZSIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdFBob3RvRG9lc05vdENoYW5nZVRoZUNvbnRhY3QiLAogICAgIkRvY3VtZW50UmVjb3Jkc1Rlc3RzLnRlc3RQcmV2aWV3c0FuZEljb25SZXF1ZXN0c0tlZXBUaGVpck1lc3NhZ2VGb3JtYXQiLAogICAgIkRvY3VtZW50UmVjb3Jkc1Rlc3RzLnRlc3RRdW90ZWRQcmludGFibGVMaW5lQnJlYWtzS2VlcFNwYWNlc0FuZFNwbGl0RXNjYXBlcyIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdFF1b3RlZFByaW50YWJsZVVzZXNUaGVOYW1lZENoYXJzZXQiLAogICAgIkRvY3VtZW50UmVjb3Jkc1Rlc3RzLnRlc3RRdW90ZWRQcmludGFibGVXaXRob3V0QUNoYXJzZXRQcmVmZXJzVVRGOCIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdFJlYWRhYmxlVGV4dElzTm90RGVjb2RlZEFnYWluIiwKICAgICJEb2N1bWVudFJlY29yZHNUZXN0cy50ZXN0UnVuUGFzdFJldHVybmVkVGV4dElzUmVqZWN0ZWQiLAogICAgIkRvY3VtZW50UmVjb3Jkc1Rlc3RzLnRlc3RTdWJqZWN0Q3JvcFBhY2tzUkdCQVdpdGhvdXRSb3dQYWRkaW5nIiwKICAgICJEb2N1bWVudFJlY29yZHNUZXN0cy50ZXN0U3ViamVjdFNlbGVjdGlvbkZsaXBzVGhlTWFza0FuZEZhbGxzQmFja1RvQWxsSW5zdGFuY2VzIiwKICAgICJEb2N1bWVudFJlY29yZHNUZXN0cy50ZXN0U3ViamVjdHNOZWVkQW5BcmVhSW5zaWRlVGhlUGljdHVyZSIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdFRleHRSZXBseVJlamVjdHNVbnNhZmVBdHRyaWJ1dGVzQW5kS2VlcHNBbGxvd2VkT25lcyIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdFZDYXJkQWxsb3dzU3BhY2VzQWZ0ZXJJdHNNYXJrcyIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdFZDYXJkVW5mb2xkc1VURjhDaGFyYWN0ZXJzV2l0aG91dEFjY2VwdGluZ0ludmFsaWRCeXRlcyIsCiAgICAiRG9jdW1lbnRSZWNvcmRzVGVzdHMudGVzdFZhbGlkVkNhcmRBY2NlcHRzTGluZUVuZGluZ3NGb2xkaW5nRXNjYXBlc0FuZEZvcm1hdHRlZE5hbWUiLAogICAgIkRvY3VtZW50UmVjb3Jkc1Rlc3RzLnRlc3RWYWxpZFZDYXJkS2VlcHNEaXNwbGF5ZWRGaWVsZHMiLAogICAgIkRvY3VtZW50UmVxdWVzdFRlc3RzLnRlc3RJbWFnZUFuZFBheWxvYWRBcmVDaGVja2VkVG9nZXRoZXIiLAogICAgIkRvY3VtZW50UmVxdWVzdFRlc3RzLnRlc3RQaXhlbEJ1ZGdldFJlamVjdHNJbnZhbGlkQW5kT3ZlcnNpemVkTGF5b3V0cyIsCiAgICAiRG9jdW1lbnRSZXF1ZXN0VGVzdHMudGVzdFBpeGVsQnVkZ2V0Um91bmRzRWFjaEFsbG9jYXRpb25TZXBhcmF0ZWx5IiwKICAgICJEb2N1bWVudFJlcXVlc3RUZXN0cy50ZXN0U3ViamVjdEFuZFRleHRMaW1pdHMiLAogICAgIkRvY3VtZW50UmVxdWVzdFRlc3RzLnRlc3RXYXJtdXBBbmRQREZSZXF1ZXN0c1N0YXlPblRoZWlyTGFuZXMiLAogICAgIkRvY3VtZW50VGV4dFNwYW5UZXN0cy50ZXN0SW52YWxpZFJ1bnNIYXZlTm9TcGFucyIsCiAgICAiRG9jdW1lbnRUZXh0U3BhblRlc3RzLnRlc3RTcGFuc0NvdmVyU3R5bGVkQW5kUGxhaW5UZXh0IiwKICAgICJEb2N1bWVudFRleHRTcGFuVGVzdHMudGVzdFRleHRXaXRob3V0UnVuc0lzT25lU3BhbkFuZEVtcHR5VGV4dEhhc05vbmUiLAogICAgIkRvY3VtZW50SFRNTFBhcnNlckNvdmVyYWdlVGVzdHMudGVzdEFsbEhUTUw0TmFtZXNEZWNvZGVBc0luQUJyb3dzZXIiLAogICAgIkRvY3VtZW50SFRNTFBhcnNlckNvdmVyYWdlVGVzdHMudGVzdENvbmRpdGlvbmFsQ29tbWVudHNEZWNsYXJhdGlvbnNBbmRNYWxmb3JtZWRDb21tZW50cyIsCiAgICAiRG9jdW1lbnRIVE1MUGFyc2VyQ292ZXJhZ2VUZXN0cy50ZXN0RXZlcnlCcklzQUxpbmVCcmVhayIsCiAgICAiRG9jdW1lbnRIVE1MUGFyc2VyQ292ZXJhZ2VUZXN0cy50ZXN0TnVtZXJpY1JlZmVyZW5jZXNXaXRob3V0QVNlbWljb2xvbkRlY29kZUFzSW5BQnJvd3NlciIsCiAgICAiRG9jdW1lbnRIVE1MUGFyc2VyQ292ZXJhZ2VUZXN0cy50ZXN0UXVlcnlQYXJhbWV0ZXJOYW1lZFJlZmVyZW5jZVN0YXlzSW50YWN0SW5BbkF0dHJpYnV0ZSIsCiAgICAiRG9jdW1lbnRIVE1MUGFyc2VyQ292ZXJhZ2VUZXN0cy50ZXN0V2luZG93czEyNTJSYW5nZURlY29kZXNBc0luQUJyb3dzZXIiLAogICAgIkRvY3VtZW50TWFya2Rvd25SZWFkZXJUZXN0cy50ZXN0QW5BZGRyZXNzV2l0aEFuRXNjYXBlZEF0U2lnbklzUmVhZExpa2VBUGxhaW5PbmUiLAogICAgIkRvY3VtZW50TWFya2Rvd25SZWFkZXJUZXN0cy50ZXN0QW5Vbmtub3duTmFtZVN0YXlzQXNXcml0dGVuQW5kRGVlcExpc3RzS2VlcENvdW50aW5nIiwKICAgICJEb2N1bWVudE1hcmtkb3duUmVhZGVyVGVzdHMudGVzdERlZXBseU5lc3RlZExpc3RzS2VlcFRoZWlyUGF0aCIsCiAgICAiRG9jdW1lbnRNYXJrZG93blJlYWRlclRlc3RzLnRlc3REb2N1bWVudHNCZXlvbmRUaGVMaW1pdHNBcmVSZWZ1c2VkIiwKICAgICJEb2N1bWVudE1hcmtkb3duUmVhZGVyVGVzdHMudGVzdERvY3VtZW50c1JlYWRBc09uVGhlTWFjIiwKICAgICJEb2N1bWVudE1hcmtkb3duUmVhZGVyVGVzdHMudGVzdFNpbXBsZUFTQ0lJV2ViTGlua01hdGNoZXNVUkxBbmRTYWZlTGlua09uR2VuZXJhdGVkSW5wdXRzIiwKICAgICJEb2N1bWVudE1hcmtkb3duUmVhZGVyVGVzdHMudGVzdFdvcmtHcm93c1dpdGhUaGVMZW5ndGhPZkhvc3RpbGVEb2N1bWVudHMiLAogICAgIkRvY3VtZW50TWFya2Rvd25TY2FubmVyVGVzdHMudGVzdENoYXRMaW5rVGhhdE1heVN0aWxsQ2xvc2VXYWl0c1doaWxlVGV4dEFycml2ZXMiLAogICAgIkRvY3VtZW50TWFya2Rvd25TY2FubmVyVGVzdHMudGVzdEV2ZXJ5UmVzdWx0SXNUaGVTYW1lQXNCZWZvcmUiLAogICAgIkRvY3VtZW50TWFya2Rvd25TY2FubmVyVGVzdHMudGVzdEhUTUxCbG9ja3MiLAogICAgIkRvY3VtZW50TWFya2Rvd25TY2FubmVyVGVzdHMudGVzdEhUTUxCbG9ja3NVVEY4TWF0Y2hlc1VuaWNvZGVTY2FsYXJSZWZlcmVuY2VPbkdlbmVyYXRlZElucHV0cyIsCiAgICAiRG9jdW1lbnRNYXJrZG93blNjYW5uZXJUZXN0cy50ZXN0SFRNTFJlYWRzRWFjaFBhcnRPbmx5QUZld1RpbWVzIiwKICAgICJEb2N1bWVudE1hcmtkb3duU2Nhbm5lclRlc3RzLnRlc3RIVE1MVGFnRW5kc1doZXJlQVNlYXJjaE9mSXRzT3duRmluZHNUaGVFbmQiLAogICAgIkRvY3VtZW50TWFya2Rvd25TY2FubmVyVGVzdHMudGVzdExvd2VyTGltaXREb2VzTm90UmVhZFRoZUxpbmVzQWdhaW4iLAogICAgIkRvY3VtZW50TWFya2Rvd25TY2FubmVyVGVzdHMudGVzdE9ubHlMaW5rc1RoYXRDYW5ub3RDbG9zZUFyZU1hcmtlZCIsCiAgICAiRG9jdW1lbnRNYXJrZG93blNjYW5uZXJUZXN0cy50ZXN0UHJlcGFyZWRTb3VyY2VIYW5kbGVzUHJlZmxpZ2h0QW5kTWF0aFdpdGhvdXRSZWdyZXNzaW9ucyIsCiAgICAiRG9jdW1lbnRNYXJrZG93blNjYW5uZXJUZXN0cy50ZXN0U2xvd0hUTUxUYWtlc0Fib3V0QXNMb25nQXNPcmRpbmFyeSIsCiAgICAiRG9jdW1lbnRNYXJrZG93blNjYW5uZXJUZXN0cy50ZXN0VGFibGVQYXR0ZXJuRG9lc05vdFN0ZXBCYWNrIiwKICAgICJEb2N1bWVudE1hcmtkb3duU2Nhbm5lclRlc3RzLnRlc3RXb3JrR3Jvd3NJblN0ZXBXaXRoVGhlVGV4dCIsCiAgICAiRG9jdW1lbnRQb3J0YWJsZUhUTUxUZXN0cy50ZXN0U3BhY2VCZWZvcmVMaW5rS2VlcHNJdHNPd25TdHlsZSIsCiAgICAiRG9jdW1lbnRQb3J0YWJsZUhUTUxUZXN0cy50ZXN0U3BhY2VzQW5kUmVmZXJlbmNlc0tlZXBUaGVpclBsYWNlc0Ftb25nTGV0dGVycyIsCiAgICAiRG9jdW1lbnRQb3J0YWJsZUhUTUxUZXN0cy50ZXN0U3R5bGVzQW5kTGlua3NBcmVSZWFkRnJvbUF0dHJpYnV0ZXMiLAogICAgIkRvY3VtZW50UG9ydGFibGVIVE1MVGVzdHMudGVzdFRoZUxlbmd0aE9mQW5BdHRyaWJ1dGVJc0NvdW50ZWRJbkNoYXJhY3RlcnNOb3RCeXRlcyIsCiAgICAiRG9jdW1lbnRSVEZQYXJzZXJUZXN0cy50ZXN0QUJ5dGVPcmRlck1hcmtTdGF5c1doZXJlSXRJc1dyaXR0ZW4iLAogICAgIkRvY3VtZW50UlRGUGFyc2VyVGVzdHMudGVzdENoYXJhY3RlcnNPZkV2ZXJ5RW5jb2RpbmdBcmVSZWFkIiwKICAgICJEb2N1bWVudFJURlBhcnNlclRlc3RzLnRlc3RDb2xvdXJzQW5kQWxpZ25tZW50Q292ZXJUaGVpclRleHQiLAogICAgIkRvY3VtZW50UlRGUGFyc2VyVGVzdHMudGVzdERhbWFnZWRCeXRlc0Nvc3RPbmx5VGhlbXNlbHZlcyIsCiAgICAiRG9jdW1lbnRSVEZQYXJzZXJUZXN0cy50ZXN0RGFtYWdlZEZpbGVzTmV2ZXJDcmFzaCIsCiAgICAiRG9jdW1lbnRSVEZQYXJzZXJUZXN0cy50ZXN0RGVwdGhUZXh0UnVuc0FuZFRhYmxlc0FyZUJvdW5kZWQiLAogICAgIkRvY3VtZW50UlRGUGFyc2VyVGVzdHMudGVzdEVhc3RBc2lhblBhZ2VzQXJlUmVhZCIsCiAgICAiRG9jdW1lbnRSVEZQYXJzZXJUZXN0cy50ZXN0RmFsbGJhY2tTa2lwcGluZ1N0b3BzQXRHcm91cHMiLAogICAgIkRvY3VtZW50UlRGUGFyc2VyVGVzdHMudGVzdEZhc3RBU0NJSUJhdGNoU2tpcHBlZFJ1bnNBbmRQYWNrZWRDb250cm9sV29yZHMiLAogICAgIkRvY3VtZW50UlRGUGFyc2VyVGVzdHMudGVzdExpbmtzUGFzc1RoZVNoYXJlZENoZWNrIiwKICAgICJEb2N1bWVudFJURlBhcnNlclRlc3RzLnRlc3RMaXN0c1N0eWxlc0FuZEhpZGRlblRleHRHaXZlV2hhdEFwcEtpdEdpdmVzIiwKICAgICJEb2N1bWVudFJURlBhcnNlclRlc3RzLnRlc3RPYmplY3RDaGFyYWN0ZXJzQXJlTGVmdE91dE9mUGFzdGVkVGV4dCIsCiAgICAiRG9jdW1lbnRSVEZQYXJzZXJUZXN0cy50ZXN0T25seVJpY2hUZXh0SXNBY2NlcHRlZCIsCiAgICAiRG9jdW1lbnRSVEZQYXJzZXJUZXN0cy50ZXN0U3R5bGVzRm9sbG93R3JvdXBzQW5kVG9nZ2xlcyIsCiAgICAiRG9jdW1lbnRSVEZQYXJzZXJUZXN0cy50ZXN0VGFibGVzQmVjb21lTGluZXNBbmRTZXJ2aWNlUGFydHNTdGF5T3V0IiwKICAgICJEb2N1bWVudFJURlBhcnNlclRlc3RzLnRlc3RUaGVQaWN0dXJlc09mQUZvbGRlckxlYXZlTm9OYW1lT3JNYXJrIiwKICAgICJEb2N1bWVudFJURlBhcnNlclRlc3RzLnRlc3RXb3JrR3Jvd3NXaXRoVGhlTGVuZ3RoIiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdEJsYW5rTGluZXNGcm9tTGluZUJyZWFrc0FyZUtlcHQiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0QnJhY2tldHNCZWZvcmVBbklubGluZUxpbmtTdGF5T3V0T2ZJdHNUZXh0IiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdENoYXJhY3RlclJlZmVyZW5jZXNGb2xsb3dUaGVIVE1MU3RhbmRhcmQiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0Q2xvc2VkRWxlbWVudHNUYWtlVGhlaXJMaW5rQW5kU3R5bGVXaXRoVGhlbSIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RDbG9zaW5nVGFnc1BvcE9ubHlNYXRjaGluZ0VsZW1lbnRzIiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdERvdWJsZVVuZGVyc2NvcmVzSW5zaWRlTmFtZXNBbmRMaW5rc1N0YXkiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0RmVuY2VkQ29kZVRyaW1zQ29tcGxldGVMaW5lRW5kaW5ncyIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RIVE1MQ2xvc2luZ1RhZ0F0dHJpYnV0ZXNIaWRkZW5DYXNlQW5kRW50aXR5RmFzdFBhdGgiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0SFRNTFNraXBwZWRBdHRyaWJ1dGVzQW5kU2luZ2xlUGFzc0FuY2hvclBhcnNpbmciLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0SGVhZEVuZHNBdEJvZHlXaXRob3V0SGVhZENsb3NlIiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdEhlYWRTa2lwc1RoZUNvbnRlbnRzT2ZJdHNTY3JpcHRzU3R5bGVzQW5kVGl0bGUiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0SGlkZGVuRWxlbWVudHNTdGF5T3V0T2ZUaGVUZXh0IiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdEhvc3RWYWxpZGF0aW9uUmVqZWN0c0F0dGFjaG1lbnRzQW5kVW5zYWZlU2NoZW1lcyIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RJbmRlbnRlZE1hcmt1cERvZXNOb3RJbmRlbnRUaGVUZXh0IiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdElubGluZUxpbmtLZWVwc1BhcmVudGhlc2VzSW5JdHNEZXN0aW5hdGlvbiIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RJbmxpbmVNYXJrZG93bldhbnRzUGFnZUFuZEZvcm11bGFGYXN0UGF0aHMiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0SW5saW5lTWFya2Rvd25XYW50c1BhZ2VLZWVwc0l0c0xpbmVCcmVha3MiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0SW5saW5lU3R5bGVzRGVjaWRlQXNJbkFCcm93c2VyIiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdExpbmVCcmVha0FkZGVkQnlDb3B5aW5nSXNOb3RBQmxhbmtMaW5lIiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdExvY2tkb3duS2VlcHNDb2RlQXNXcml0dGVuIiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdExvY2tkb3duTWFya2Rvd25QYXJzZURyb3BzTGlua3NBbmRLZWVwc0xhYmVscyIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RMb2NrZG93blJlcGxhY2VzTGlua3NXaXRoUGFyZW50aGVzZXNXaG9sZSIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RMb2NrZG93blJld3JpdGVzSW1hZ2VzQW5kSG9zdHMiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0TG9ja2Rvd25VbmVzY2FwZUFuZE1heGltdW1SdW5zQm91bmRhcnkiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0TG9uZ1N0eWxlZE1hcmt1cEtlZXBzSXRzVGV4dCIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RNYW55QnJhY2tldHNCZWZvcmVBbklubGluZUxpbmtBcmVSZWFkT25jZSIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RPcHRpb25hbExpc3RJdGVtRW5kVGFnc1N0YXlXaXRoaW5OZXN0aW5nTGltaXQiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0UXVvdGVzSW5zaWRlVW5xdW90ZWRBdHRyaWJ1dGVzQXJlT3JkaW5hcnkiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0UmVwcmVzZW50YXRpdmVNYXJrZG93bktlZXBzSW5saW5lTWFya3VwIiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdFJlcHJlc2VudGF0aXZlU2FuaXRpemVkSFRNTEtlZXBzVGV4dEFuZFNhZmVMaW5rcyIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RTYW5pdGl6ZWRIVE1MRHJvcHNFeHRlcm5hbFJlc291cmNlc0FuZEVtYmVkZGVkQ29udGVudCIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RTbGFzaE9uQW5jaG9yc0tlZXBzVGhlTGluayIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RVbmNsb3NlZEZvcm1hdHRpbmdJc0tlcHRXaXRob3V0TmVzdGluZ0RlZXBlciIsCiAgICAiRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnRlc3RVbmNsb3NlZFRhZ3NTdGF5TGluZWFyIiwKICAgICJEb2N1bWVudFRleHRDb3JlVGVzdHMudGVzdFdoaXRlU3BhY2VTdHlsZXNLZWVwU3BhY2VzQW5kTGluZXMiLAogICAgIkRvY3VtZW50VGV4dENvcmVUZXN0cy50ZXN0V29yZE1hcmt1cERvZXNOb3RMZWFrT3JTd2FsbG93VGV4dCIsCiAgICAiRG9jdW1lbnRQb2lzb25GaWxlVGVzdHMudGVzdElnbm9yZXNEYW1hZ2VBbmREcm9wc1RoZU9sZGVzdEtleXMiLAogICAgIkRvY3VtZW50UG9pc29uRmlsZVRlc3RzLnRlc3RLZWVwc1BvaXNvbkZvclRoZUJ1aWxkQW5kU2hhcmVzSXRCZXR3ZWVuQ2xpZW50cyIsCiAgICAiRG9jdW1lbnRQb2lzb25GaWxlVGVzdHMudGVzdFJlcG9ydHNBRmlsZUl0Q2Fubm90V3JpdGUiCiAgXSwKICAid2luZG93c19leHBlY3RlZF9yZWRfZmFpbHVyZXMiOiBbCiAgICAidGVzdFdhbGxwYXBlclNWR0FuZEd6aXBSZW5kZXJUaHJvdWdoQm90aFByb2dyYW1zIiwKICAgICJ0ZXN0V2FsbHBhcGVyUGF0dGVyblNsb3RzQXJlVGludGVkQW5kTWV0YWRhdGFNYXRjaGVzVGhlaXJHZW9tZXRyeSIsCiAgICAidGVzdFdhbGxwYXBlclJlZnVzZXNNYWxmb3JtZWRXaXJlQW5kVW5zYWZlQ29udGVudFdpdGhvdXRMb3NpbmdUaGVIZWxwZXIiCiAgXSwKICAicGFpcmVkX2NhbmNlbGxhdGlvbl9vcmRlciI6IFsKICAgICJBIiwKICAgICJCIiwKICAgICJCIiwKICAgICJBIiwKICAgICJCIiwKICAgICJBIiwKICAgICJBIiwKICAgICJCIgogIF0sCiAgInBheWxvYWRfc2hhMjU2IjogewogICAgIldpbmRvd3Mtd2FsbHBhcGVyLXByb2R1Y3QucGF0Y2giOiAiNmNkODE1NDIzY2M5MzY5ZGUzM2E0YTFhNGRkMmM1ODhmM2ZmMWYzN2Q3N2JhZDg5NGRkNmQ4M2YwOTY5Mzc5NSIsCiAgICAiV2luZG93cy13YWxscGFwZXItdGVzdHMtb25seS5wYXRjaCI6ICJjZTE4M2RhZTgzMDdmMjhhMDFhYmEzM2ExZGUxYTQxNGFiY2JlNjFmNDMxYzAzOTdlNThjZDQwMjRkNDk3OTU4IiwKICAgICJDYW5vbmljYWxFbnRyeS5zd2lmdCI6ICI2YTJlMWIyN2U4NDNjNDk1ZWM4ZGRkNWExNjdhODRlODg1ZDYwMDAzNDYzNDY3OTlmODhjMGQwYTVhZGIzYzRkIgogIH0sCiAgInNvdXJjZV90ZXN0X2Jsb2JzIjogewogICAgInBhY2thZ2VzL0RvY3VtZW50WFBDL1Rlc3RzL0RvY3VtZW50Q2xpZW50Q29yZVRlc3RzL0RvY3VtZW50QnVkZ2V0VGVzdHMuc3dpZnQiOiAiZTY2ZDU1YmZiZmM3NjBhOGQ1NWM3YWRhNDViM2JjNzY2YjgwOTMwNCIsCiAgICAicGFja2FnZXMvRG9jdW1lbnRYUEMvVGVzdHMvRG9jdW1lbnRDbGllbnRDb3JlVGVzdHMvRG9jdW1lbnRDYW5jZWxsYXRpb25UZXN0cy5zd2lmdCI6ICIyYjg0OThhYTY2MzFmODMyN2NhM2M3MmE4NmUzMDZhMDk1NTRjYWE2IiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudENsaWVudENvcmVUZXN0cy9Eb2N1bWVudENvbnRhY3RDYWNoZVRlc3RzLnN3aWZ0IjogImVjNmJkNTA3MDIwY2U2NzJjNjQ1MzViMTNlOTkzOTA1MTJmMTY4M2IiLAogICAgInBhY2thZ2VzL0RvY3VtZW50WFBDL1Rlc3RzL0RvY3VtZW50Q2xpZW50Q29yZVRlc3RzL0RvY3VtZW50Q29udGFjdFByZWZldGNoVGVzdHMuc3dpZnQiOiAiMjJkM2ZhYjA3N2ZmODU0NDU4ZTBkMzYwMDdlODg3Yzk3ZDY0ODRkYiIsCiAgICAicGFja2FnZXMvRG9jdW1lbnRYUEMvVGVzdHMvRG9jdW1lbnRDbGllbnRDb3JlVGVzdHMvRG9jdW1lbnRXYXJtdGhSdWxlc1Rlc3RzLnN3aWZ0IjogImI1ODgwMDI3NmJlZTExOWIyNzU0YjhmNmFjYWYyZTM3Y2QwYjUzYzciLAogICAgInBhY2thZ2VzL0RvY3VtZW50WFBDL1Rlc3RzL0RvY3VtZW50SW1wb3J0Q29yZVRlc3RzL0RvY3VtZW50SW1wb3J0ZXJUZXN0cy5zd2lmdCI6ICJjNTQxZDQ2MzA3MDUzNjNmZDUzMWI4YWMwMzQ0NGYwYmM4ZTA0ZmVhIiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudEltcG9ydENvcmVUZXN0cy9Eb2N1bWVudFBpY3R1cmVSZW5kZXJlclRlc3RzLnN3aWZ0IjogIjQwNzM2ZDA2ZmI3YWY0Nzc2OGQxNjg3ZGI5Mjc4ZmNiMTI1ZjA0OGEiLAogICAgInBhY2thZ2VzL0RvY3VtZW50WFBDL1Rlc3RzL0RvY3VtZW50SW1wb3J0Q29yZVRlc3RzL0RvY3VtZW50UHJldmlld0Rpc3BhdGNoZXJUZXN0cy5zd2lmdCI6ICI2YzRjODgwZGFlYzAzNmE0YTY4MGQwNTBhZjRjODhiZWRlNDQ0MTAyIiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudEltcG9ydENvcmVUZXN0cy9Eb2N1bWVudFJlY29nbml0aW9uQ2FjaGVUZXN0cy5zd2lmdCI6ICI3Y2YwNjU5M2NlNThmZjA5OGQ2NDBhYmNkZWFiN2QzYWZhMDU5OTc5IiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudEltcG9ydENvcmVUZXN0cy9Eb2N1bWVudFJlY29nbml0aW9uUHJvZ3Jlc3NUZXN0cy5zd2lmdCI6ICJhN2NlNGJhOTZjODAwNWZmMTU3YjU3Njk1YTQxOTk4NWZjN2MwY2FjIiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudEltcG9ydENvcmVUZXN0cy9Eb2N1bWVudFJlY29nbml6ZXJUZXN0cy5zd2lmdCI6ICI4NWY1ZDYxNWUwNDkwYWRkMTlhZmQ4ODk0ZTk3MDQ2OTc0NmU3MDY4IiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudEltcG9ydENvcmVUZXN0cy9Eb2N1bWVudFJpY2hUZXh0SW1wb3J0VGVzdHMuc3dpZnQiOiAiZTY3NWE1YjZhZTFiZDE4MGNiNDk3ZTBkNmRiNzk1MGQ1ZGJiNjA0OSIsCiAgICAicGFja2FnZXMvRG9jdW1lbnRYUEMvVGVzdHMvRG9jdW1lbnRJbXBvcnRDb3JlVGVzdHMvRG9jdW1lbnRTdWJqZWN0TGlmdFRlc3RzLnN3aWZ0IjogIjUwYTdhMmRmMGMyYTcwNWQ3ODE0NTU4ZGE0ODVlOTE4ZjNhNmNjZTgiLAogICAgInBhY2thZ2VzL0RvY3VtZW50WFBDL1Rlc3RzL0RvY3VtZW50TWVzc2FnZXNUZXN0cy9Eb2N1bWVudEltcG9ydE1lc3NhZ2VzVGVzdHMuc3dpZnQiOiAiODU2NTRjZjMzOWIwM2Y2ZGUwOTgyOWRkOGVlZjAyYzU3ZjA2Zjc0ZiIsCiAgICAicGFja2FnZXMvRG9jdW1lbnRYUEMvVGVzdHMvRG9jdW1lbnRNZXNzYWdlc1Rlc3RzL0RvY3VtZW50UERGV2lyZVRlc3RzLnN3aWZ0IjogIjE0Zjg2NzhjM2I3Y2FlODUyZTY1OWU3NTkyY2JkYTg1NTYwMGIyZjciLAogICAgInBhY2thZ2VzL0RvY3VtZW50WFBDL1Rlc3RzL0RvY3VtZW50TWVzc2FnZXNUZXN0cy9Eb2N1bWVudFJhc3RlckZyYW1lVGVzdHMuc3dpZnQiOiAiZjNhMjcyNDIxYmJmZmI0N2NlYjA2NTg3YzZiZTAzOWNmMDFkYzIxNCIsCiAgICAicGFja2FnZXMvRG9jdW1lbnRYUEMvVGVzdHMvRG9jdW1lbnRNZXNzYWdlc1Rlc3RzL0RvY3VtZW50VGV4dFdpcmVUZXN0cy5zd2lmdCI6ICI2ZjI4ODE0M2VkMzIxOGVlMzA2YWI1NTA0OTQ1MThmYTBhZTBhNDRiIiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudFByb2Nlc3NUZXN0cy9Eb2N1bWVudFByb2Nlc3NUZXN0cy5zd2lmdCI6ICJlZWQyOTExNGVmODg0YmY2YjJlNDMwZGQxZWYwYWQ5ZDFjNTgwMjI5IiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudFJlY29yZHNUZXN0cy9Eb2N1bWVudEZhaWx1cmVQb2xpY3lUZXN0cy5zd2lmdCI6ICJhMzU0Mzk5NzI1YTBjYjllZjlmYThmMzI4OTg4NWY4MzdhMzYwMzhhIiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudFJlY29yZHNUZXN0cy9Eb2N1bWVudEZpbGVQcmV2aWV3UG9saWN5VGVzdHMuc3dpZnQiOiAiYzJiMTM0MWQxOTM1Mzc0Y2VkOTMyOTNjNDg3M2M1ZTA5MGE4MTdmYyIsCiAgICAicGFja2FnZXMvRG9jdW1lbnRYUEMvVGVzdHMvRG9jdW1lbnRSZWNvcmRzVGVzdHMvRG9jdW1lbnRNYXJrZG93blRleHRUZXN0cy5zd2lmdCI6ICIzNWUyOWYyN2FlZTIyNWUzZDY3ODA0ZGQxMDc0ZGY3ZTlkYTU2OGY2IiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudFJlY29yZHNUZXN0cy9Eb2N1bWVudFJlY29yZHNUZXN0cy5zd2lmdCI6ICIxODhiNDZkZWU0YTMzMTM1YTZiMGU2MWM1YTMxMTcxMzEwMTMzODFlIiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudFJlY29yZHNUZXN0cy9Eb2N1bWVudFJlcXVlc3RUZXN0cy5zd2lmdCI6ICJhOTk0NDRjMzk3NzUzYzlhNjhiMzZjN2I2ZDU0MzNkOTYwMjg4OTk2IiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudFJlY29yZHNUZXN0cy9Eb2N1bWVudFRleHRTcGFuVGVzdHMuc3dpZnQiOiAiNjc5ZDMwMGE1MGUxOGExNDA0Yjk3Mjk3ODBkNmNhZGI4ZWUxMzMzOCIsCiAgICAicGFja2FnZXMvRG9jdW1lbnRYUEMvVGVzdHMvRG9jdW1lbnRUZXh0Q29yZVRlc3RzL0RvY3VtZW50TWFya2Rvd25SZWFkZXJUZXN0cy5zd2lmdCI6ICJjNDRkZjI0NDFmMGM3Y2JlOWQ2MzEwMDEzNDBkYWYxMTcyYTM4NzczIiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudFRleHRDb3JlVGVzdHMvRG9jdW1lbnRNYXJrZG93blNjYW5uZXJUZXN0cy5zd2lmdCI6ICIwOGJmNThlMjkxZjAzYmU1MmM1YTExYjNmYWE5ZGQzNjM3YmYyNGEyIiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudFRleHRDb3JlVGVzdHMvRG9jdW1lbnRQb3J0YWJsZUhUTUxUZXN0cy5zd2lmdCI6ICJlNjljYWRjN2EzOWU1YWY0MDBkY2I5ZjVkODRlZDc2Y2Y1ZTA2M2JkIiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudFRleHRDb3JlVGVzdHMvRG9jdW1lbnRSVEZQYXJzZXJUZXN0cy5zd2lmdCI6ICJjYTA0MDJlYjhmY2JjZjNhYzk3NmRlYTUxMzk2OGEyMmVkOWYyMzFjIiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudFRleHRDb3JlVGVzdHMvRG9jdW1lbnRUZXh0Q29yZVRlc3RzLnN3aWZ0IjogIjVkNGJmMWE1NzdlNjBmNjllNTE2MDhhNWIxNmEzZmI3OTkwN2Q3NTYiLAogICAgInBhY2thZ2VzL0RvY3VtZW50WFBDL1Rlc3RzL0RvY3VtZW50WFBDVGVzdHMvRG9jdW1lbnRQb2lzb25GaWxlVGVzdHMuc3dpZnQiOiAiMTM2MDAxNzI5ZGY0NTYzZWMwNmU3NTI2MTlkMWExNWJkNjIyNTg1ZCIsCiAgICAicGFja2FnZXMvUGxhdGZvcm1Jc29sYXRpb24vVGVzdHMvSXNvbGF0ZWRQcm9jZXNzVGVzdHMvSXNvbGF0ZWRQcm9jZXNzVGVzdHMuc3dpZnQiOiAiNTI3NjkzZTE2YWZiMGFmMWE1Mzc0YmNiZWYxZmU3ZTdjMTQxMDgzMyIKICB9LAogICJzaGFyZWRfZ3JhcGhfYmxvYnMiOiB7CiAgICAicGFja2FnZXMvQm91bmRlZEluZmxhdGUvU291cmNlcy9Cb3VuZGVkSW5mbGF0ZS9Cb3VuZGVkSW5mbGF0ZS5zd2lmdCI6ICI3OWZkNWFhNWRkMTI1ZGMzZWYzYjIxN2EzNGM5NTFkMThjOTE3OWZjIiwKICAgICJwYWNrYWdlcy9Cb3VuZGVkSW5mbGF0ZS9Tb3VyY2VzL0JvdW5kZWRJbmZsYXRlTmF0aXZlL05hdGl2ZUJvdW5kZWRJbmZsYXRlLnN3aWZ0IjogIjViMjU0NjY0NjIwNzBjODBjNjIyYmU3NDE5NTk5Njc2NjYxNWE2YTQiLAogICAgInBhY2thZ2VzL1BsYXRmb3JtSXNvbGF0aW9uL1NvdXJjZXMvSXNvbGF0ZWRQcm9jZXNzL0lzb2xhdGVkUHJvZ3JhbS5zd2lmdCI6ICI1NDM4MWZjYzYxYTU3YWUxMjEwNTRlOGNkYTMxNDYxODk4ODEzMzFhIiwKICAgICJwYWNrYWdlcy9QbGF0Zm9ybUlzb2xhdGlvbi9Tb3VyY2VzL0lzb2xhdGVkUHJvY2Vzc05hdGl2ZS9pbmNsdWRlL0lzb2xhdGVkUHJvY2Vzc05hdGl2ZS5oIjogIjUwZDJlZmNkMTllNDdiMDlkZGZlOGMzZTMxODRhYWE5ODBmMDcwOTUiLAogICAgInBhY2thZ2VzL1BsYXRmb3JtSXNvbGF0aW9uL1NvdXJjZXMvSXNvbGF0ZWRQcm9jZXNzTmF0aXZlL3dpbmRvd3MuYyI6ICJmMGE1NWRkMmM3ODAxNmQ1MzUyODc1NmMxN2NkYzA4NmYzOTIzZWQzIiwKICAgICJwYWNrYWdlcy9Eb2N1bWVudFhQQy9Tb3VyY2VzL0RvY3VtZW50WFBDL0RvY3VtZW50SXNvbGF0ZWRTZXJ2aWNlLnN3aWZ0IjogImZiMDM0OTQzM2FhYjI3ZDk0NWIzNzQ3YTQzZGUyN2VhMGQ3N2E5MGUiLAogICAgInBhY2thZ2VzL1BsYXRmb3JtU2VydmljZXMvU291cmNlcy9QbGF0Zm9ybVNlcnZpY2VzL1BsYXRmb3JtUmVndWxhckZpbGVzLnN3aWZ0IjogIjYxMTk3YTA4ZGQ5NzE4MGQwZWY3ZTg0ODczNGRkN2E1ZDhiNTA5NjMiLAogICAgInBhY2thZ2VzL1N3aWZ0TWF0aC9QYWNrYWdlLnN3aWZ0IjogIjYzYWM2M2JhODRmOTcxYTAxNGRhYWVmYzUwNTAyOTg1NzEzOTViN2UiLAogICAgInBhY2thZ2VzL1N3aWZ0TWF0aC9Tb3VyY2VzL1N3aWZ0TWF0aC9NYXRoUmVuZGVyL01URm9udC5zd2lmdCI6ICIyZTBjMmU1YTljMGYxNTNjYmYwOTk2NDJjMTU2MDE5YzlkMjU4OTI4IiwKICAgICJwYWNrYWdlcy9Td2lmdE1hdGgvU291cmNlcy9Td2lmdE1hdGgvUmVzb3VyY2VzL2xhdGlubW9kZXJuLW1hdGgub3RmIjogImE3MzQ3NTk4YWU5NTIyODk5Njk3NmQ4MDNjMGJmZWYyZDVmM2UzN2IiLAogICAgInBhY2thZ2VzL1N3aWZ0TWF0aC9Tb3VyY2VzL1N3aWZ0TWF0aC9SZXNvdXJjZXMvbGF0aW5tb2Rlcm4tbWF0aC5wbGlzdCI6ICJjOTI0MGQ4Yjc2MTY3OWY2MDI5ODBhZjAxYzBlOTc1OTRmNTAwM2M2IiwKICAgICJwYWNrYWdlcy9Cb3VuZGVkSW5mbGF0ZS9QYWNrYWdlLnN3aWZ0IjogIjgzZGNkZTYyNmY4ZTRhNGRiOTc4ZDY4MzgzNWVlZTc3ZmNlOTVmNmUiLAogICAgInBhY2thZ2VzL0JvdW5kZWRJbmZsYXRlL1NvdXJjZXMvQ29udGVudERpZ2VzdC9FZDI1NTE5U2lnbmluZ0tleS5zd2lmdCI6ICIxOThjN2M0OWM0MjI0YzFiZjA1NDg1MDMwNzk4ODljYTRmN2Y5MTIyIiwKICAgICJwYWNrYWdlcy9Cb3VuZGVkSW5mbGF0ZS9Tb3VyY2VzL0NvbnRlbnREaWdlc3QvSE1BQ1NIQTUxMi5zd2lmdCI6ICI5N2RjYTQ2MDE4OTk4YmYyZmFlYTA1YThkOGFmMmE0MjYwZGI4NjI1IiwKICAgICJwYWNrYWdlcy9Cb3VuZGVkSW5mbGF0ZS9Tb3VyY2VzL0NvbnRlbnREaWdlc3QvTW9udGdvbWVyeVBvaW50LnN3aWZ0IjogImQyMjA1OTljYTY0ZGVmYjk4N2Y1MmFmNGY2N2I4OGQxYTRlOWY1YjQiLAogICAgInBhY2thZ2VzL1BsYXRmb3JtSXNvbGF0aW9uL1NvdXJjZXMvSXNvbGF0ZWRTZXJ2aWNlQ2hlY2tzL0hlbHBlclByb2Nlc3Nlcy5zd2lmdCI6ICI0MDAxYjM5MmY1NTI0NGJhZDllZDFiZjQ3Y2UyYjI4OWEwZWI0YTE0IiwKICAgICJwYWNrYWdlcy9QbGF0Zm9ybVNlcnZpY2VzL1BhY2thZ2Uuc3dpZnQiOiAiN2MzYWJiMTE2MGQwMDU5N2Q5Y2RhNTIyYmU1MzYxYmEyM2QxODgzYiIsCiAgICAicGFja2FnZXMvUGxhdGZvcm1TZXJ2aWNlcy9Tb3VyY2VzL1BsYXRmb3JtU2VydmljZXMvRGVza3RvcEFwcGxpY2F0aW9uLnN3aWZ0IjogIjJlMjk0MDk2YTYyZDk0NjQ3NTQ4YWJiMmE4ZmQwOTExZjMyZDFhZWEiLAogICAgInBhY2thZ2VzL1BsYXRmb3JtU2VydmljZXMvU291cmNlcy9QbGF0Zm9ybVNlcnZpY2VzL0hlYWRsZXNzUGxhdGZvcm0uc3dpZnQiOiAiZTNkM2ZjMjI2ZTNhMmVhMDExMWQ0MjBlNjNmM2U1MjY5ODU4MzdjNyIsCiAgICAicGFja2FnZXMvUGxhdGZvcm1TZXJ2aWNlcy9Tb3VyY2VzL1BsYXRmb3JtU2VydmljZXMvSW5zdGFsbGVkRm9udHMuc3dpZnQiOiAiZjUwYjIxNzhmOGNhMDViNTlkMzBiZjc1ZDc2Yzk1OTBhYjQzYjFiNCIsCiAgICAicGFja2FnZXMvUGxhdGZvcm1TZXJ2aWNlcy9Tb3VyY2VzL1BsYXRmb3JtU2VydmljZXMvTWVkaWFGaWxtLnN3aWZ0IjogIjMzNzk3ZWEzOTNkYjVlZjU1NTgxMTM0OGI0ZjQxYjBmMTI4N2NjYjgiLAogICAgInBhY2thZ2VzL1BsYXRmb3JtU2VydmljZXMvU291cmNlcy9QbGF0Zm9ybVNlcnZpY2VzL01lZGlhRnJhbWVQbGFjaW5nLnN3aWZ0IjogImYyMWRiNDRmOTUyOWIxNzIwZGViZTY0OGM4NDU0OGQ2YmQ1NTBhOGMiLAogICAgInBhY2thZ2VzL1BsYXRmb3JtU2VydmljZXMvU291cmNlcy9QbGF0Zm9ybVNlcnZpY2VzL01lZGlhUGljdHVyZXMuc3dpZnQiOiAiZjliMTA1NzA3Nzg2MTliZWJmZGNiMDhhYTc2N2MxMzhhN2RiYjQzNiIsCiAgICAicGFja2FnZXMvUGxhdGZvcm1TZXJ2aWNlcy9Tb3VyY2VzL1BsYXRmb3JtU2VydmljZXMvTWVkaWFTb3VuZE1peC5zd2lmdCI6ICJkMzI5ZGYzNDQzMjU4Nzc0MmVjYzlmYTc3MGMzYTczOGMzYWRjNGQxIiwKICAgICJwYWNrYWdlcy9QbGF0Zm9ybVNlcnZpY2VzL1NvdXJjZXMvUGxhdGZvcm1TZXJ2aWNlcy9NZWRpYVRpbWVsaW5lLnN3aWZ0IjogIjRmMDAwYTBiNDA3OGFmMzA1YjExODhiZTFhNzhhZjQxNjI1YzJmZDAiLAogICAgInBhY2thZ2VzL1BsYXRmb3JtU2VydmljZXMvU291cmNlcy9QbGF0Zm9ybVNlcnZpY2VzL09wZW5UeXBlRm9udC5zd2lmdCI6ICIwMTkxNmViZmVjMWI3NGM5ODQ0MDhiMTg1N2U2YzZjZTc4NTk0OTIzIiwKICAgICJwYWNrYWdlcy9QbGF0Zm9ybVNlcnZpY2VzL1NvdXJjZXMvUGxhdGZvcm1TZXJ2aWNlcy9QaG90b0pQRUdQbGFuZS5zd2lmdCI6ICIzOThkNzQ0OWFhZDIxOTVmY2YwNGVlYTk3NzA2MTI5NDZkNzcyNTU5IiwKICAgICJwYWNrYWdlcy9QbGF0Zm9ybVNlcnZpY2VzL1NvdXJjZXMvUGxhdGZvcm1TZXJ2aWNlcy9QaG90b0pQRUdTY2FuLnN3aWZ0IjogImRmZDM4ZDk5Zjc1ZTM2Y2I0NzYwOTUzMjk1MTJkY2RiZTE1OGFjNjEiLAogICAgInBhY2thZ2VzL1BsYXRmb3JtU2VydmljZXMvU291cmNlcy9QbGF0Zm9ybVNlcnZpY2VzL1BsYXRmb3JtLnN3aWZ0IjogIjExOTA5YmUwZjg3ZjkwNjUwY2NiOTAyYTU3NmU0NWQ5NTlkY2JkNTQiLAogICAgInBhY2thZ2VzL1BsYXRmb3JtU2VydmljZXMvU291cmNlcy9QbGF0Zm9ybVNlcnZpY2VzL1BsYXRmb3JtSW1hZ2VUeXBlcy5zd2lmdCI6ICIwNDFiNTViYjZlODg2ODAwZDk4OWNjOTAyNGQwZDkwYzNiZmVlODZlIiwKICAgICJwYWNrYWdlcy9QbGF0Zm9ybVNlcnZpY2VzL1NvdXJjZXMvUGxhdGZvcm1TZXJ2aWNlcy9QbGF0Zm9ybU1lZGlhRGVjb2Rpbmcuc3dpZnQiOiAiYWVhZTE2MWM0NjhlM2ZmYTEzOGFjYThhMWRkZDQ4MjA2YjI1MGI4YyIsCiAgICAicGFja2FnZXMvUGxhdGZvcm1TZXJ2aWNlcy9Tb3VyY2VzL1BsYXRmb3JtU2VydmljZXMvUGxhdGZvcm1QaG90b0pQRUcuc3dpZnQiOiAiMDc2YzE4NzcyZDNlYjA3MTNkZmZiMmU5MTFjOWJmMjhiMGMwMDM1YSIsCiAgICAicGFja2FnZXMvUGxhdGZvcm1TZXJ2aWNlcy9Tb3VyY2VzL1BsYXRmb3JtU2VydmljZXMvUG9ydGFibGVNZWRpYUNvbXBvc2l0aW9uLnN3aWZ0IjogImMzYWY4NmYzZWFkYzk5NTQ2MmRlMWI4MTY5NWZhYzJkYjFlNjBmZjQiLAogICAgInBhY2thZ2VzL1BsYXRmb3JtU2VydmljZXMvU291cmNlcy9QbGF0Zm9ybVNlcnZpY2VzL1BvcnRhYmxlTWVkaWFQbGF5ZXIuc3dpZnQiOiAiZGUxYTM2ZWZhMDU3MDE5ZDU4ZjllN2VlZmI3NmJkNGQxMTY4ZjI2MCIsCiAgICAicGFja2FnZXMvUGxhdGZvcm1TZXJ2aWNlcy9Tb3VyY2VzL1BsYXRmb3JtU2VydmljZXMvU2F2ZWREZWZhdWx0cy5zd2lmdCI6ICI3MDgyMTEwNmE5YmY0NGI4ZjJjZGY5YmM0MTBkODQzNmE1MzEzODFmIiwKICAgICJwYWNrYWdlcy9QbGF0Zm9ybVNlcnZpY2VzL1NvdXJjZXMvUGxhdGZvcm1TZXJ2aWNlcy9WUDhCbG9jay5zd2lmdCI6ICI1ODM3ODJjMGVlMTJkNDc5NWU2NGM1NDZlY2MzYjQ5YmRlNTFlOGM4IiwKICAgICJwYWNrYWdlcy9QbGF0Zm9ybVNlcnZpY2VzL1NvdXJjZXMvUGxhdGZvcm1TZXJ2aWNlcy9WUDhDb2VmZmljaWVudHMuc3dpZnQiOiAiZGIzNTViMzhkZmY5ZmNiNDU0MWI0MDEwMjdiZDE0YmQ4OGE1OTdkOCIsCiAgICAicGFja2FnZXMvUGxhdGZvcm1TZXJ2aWNlcy9Tb3VyY2VzL1BsYXRmb3JtU2VydmljZXMvVlA4RW5jb2Rlci5zd2lmdCI6ICI2N2VmMjYxMDlhMTZiOTBmNGYwZmRlMzVjYmMxOWQ1OTliZjg5MGE1IiwKICAgICJwYWNrYWdlcy9QbGF0Zm9ybVNlcnZpY2VzL1NvdXJjZXMvUGxhdGZvcm1TZXJ2aWNlcy9WUDhQcmVkaWN0aW9uLnN3aWZ0IjogIjNhYTAyMjllZjUzOGY0NGE4NzJmM2EyNzVlM2QxY2ZjMjllMjg5ZjgiLAogICAgInBhY2thZ2VzL1BsYXRmb3JtU2VydmljZXMvU291cmNlcy9QbGF0Zm9ybVNlcnZpY2VzL1dlYlBBbHBoYUNvZGVyLnN3aWZ0IjogIjIxODRkNGE0YjFmNWYxNDIwNjM1MDQyYTU1YzRiMzUyODc4N2NjYWMiLAogICAgInBhY2thZ2VzL1BsYXRmb3JtU2VydmljZXMvU291cmNlcy9QbGF0Zm9ybVNlcnZpY2VzL1dlYlBQbGFuZXMuc3dpZnQiOiAiOWQ2ODgyZmZiNDFhYWFhZGNlMzhjMDcwZmRlZTNlZGYxZmRhZTFlYyIKICB9LAogICJwcmlvcl9mcm96ZW5fbmF0aXZlX3JldHJ5X3J1biI6IDUxNjkyMTY4NjgxLAogICJvZmZpY2lhbF90b29sY2hhaW5fcmVmZXJlbmNlIjogewogICAgImFwcF93aW5kb3dzX2NpX2Jsb2IiOiAiNDk2MjQ1MWVhZTIwZDcxMjJmN2JlODAyZGQ0ODMxZjljNDIyZTI3MyIsCiAgICAid2luZ2V0X21hbmlmZXN0X2Jsb2IiOiAiYjYyNjk0Y2FjODEzMTQyZDc5YzkwMzJiYzhhYzY5MjRkM2QzYmY1YSIsCiAgICAiaW5zdGFsbGVyX3NoYTI1NiI6ICJjNzg2NTEyMjkxOGZiODc4NDlmMGQ5NDE5NDU1NTJhZWY2ZWRlMTIyOTBkNDVjN2QzZGZlNTI1NjAxMWM1MmM2IiwKICAgICJpbnN0YWxsZXJfYnl0ZXMiOiAxNjI3MDA3MDk2LAogICAgImluc3RhbGxlcl91cmwiOiAiaHR0cHM6Ly9kb3dubG9hZC5zd2lmdC5vcmcvc3dpZnQtNi40LjQtcmVsZWFzZS93aW5kb3dzMTAtYXJtNjQvc3dpZnQtNi40LjQtUkVMRUFTRS9zd2lmdC02LjQuNC1SRUxFQVNFLXdpbmRvd3MxMC1hcm02NC5leGUiCiAgfSwKICAic3dpZnRtYXRoX3Jlc291cmNlX3NvdXJjZV9maW5nZXJwcmludHMiOiB7CiAgICAicGFja2FnZXMvU3dpZnRNYXRoL1BhY2thZ2Uuc3dpZnQiOiB7CiAgICAgICJnaXRfYmxvYiI6ICI2M2FjNjNiYTg0Zjk3MWEwMTRkYWFlZmM1MDUwMjk4NTcxMzk1YjdlIiwKICAgICAgInNoYTI1NiI6ICI5MDgzMWQ1ODI3ODVmODE4ZGFmMzk0MjVlZmE2YTE5NWE5NWZkNjFlNmFlYzdmODA1OGM0ZmM5ZTllMjgzZmQzIiwKICAgICAgImJ5dGVzIjogNzgxCiAgICB9LAogICAgInBhY2thZ2VzL1N3aWZ0TWF0aC9Tb3VyY2VzL1N3aWZ0TWF0aC9NYXRoUmVuZGVyL01URm9udC5zd2lmdCI6IHsKICAgICAgImdpdF9ibG9iIjogIjJlMGMyZTVhOWMwZjE1M2NiZjA5OTY0MmMxNTYwMTljOWQyNTg5MjgiLAogICAgICAic2hhMjU2IjogIjE2ZTI5NDJkYjhhYWJjZmJjOWMzOWJiMjg1YTU1ODc4MTdlMzliMDYyZjliOWY0Yjk3MTc0ZGQzODEyOGY3YTAiLAogICAgICAiYnl0ZXMiOiAyNjEyCiAgICB9LAogICAgInBhY2thZ2VzL1N3aWZ0TWF0aC9Tb3VyY2VzL1N3aWZ0TWF0aC9SZXNvdXJjZXMvbGF0aW5tb2Rlcm4tbWF0aC5vdGYiOiB7CiAgICAgICJnaXRfYmxvYiI6ICJhNzM0NzU5OGFlOTUyMjg5OTY5NzZkODAzYzBiZmVmMmQ1ZjNlMzdiIiwKICAgICAgInNoYTI1NiI6ICJjOTVhYmNiYTNlNGY3Y2U0ODYxZDNjYzk2NjZlMzRjNzFhOWZjYTlhM2VmYWE5NDkwNDcyYjI4NzNkZTgwNWJjIiwKICAgICAgImJ5dGVzIjogNDc2NTI4CiAgICB9LAogICAgInBhY2thZ2VzL1N3aWZ0TWF0aC9Tb3VyY2VzL1N3aWZ0TWF0aC9SZXNvdXJjZXMvbGF0aW5tb2Rlcm4tbWF0aC5wbGlzdCI6IHsKICAgICAgImdpdF9ibG9iIjogImM5MjQwZDhiNzYxNjc5ZjYwMjk4MGFmMDFjMGU5NzU5NGY1MDAzYzYiLAogICAgICAic2hhMjU2IjogIjIwMWU2YTQ4Mzc4MzQxNWYzMzUzMjhmMmQwMmIzNTZmZTU1Y2Q0NzhlYjBjZDA1Mjg5ODIzNjU4OWM4Y2I5NDYiLAogICAgICAiYnl0ZXMiOiA2NTA2NwogICAgfQogIH0sCiAgInN3aWZ0X2J1aWxkX3N5c3RlbSI6ICJuYXRpdmUiLAogICJwcmlvcl9kZWZhdWx0X3N3aWZ0YnVpbGRfYWJvcnRfcnVuIjogNTE2OTkwNzEwOTIsCiAgImV4cGVjdGVkX29yZGluYXJ5X3Jlc291cmNlX2J1bmRsZSI6ICJTd2lmdE1hdGhfU3dpZnRNYXRoLnJlc291cmNlcyIsCiAgImV4cGVjdGVkX29wcG9zaXRlX2JhY2tlbmRfYnVuZGxlX2Fic2VudCI6ICJTd2lmdE1hdGhfU3dpZnRNYXRoLmJ1bmRsZSIKfQo=' '9265dcc9174c90b9011a5369af51f8e606fc88b9f9f35fca555dbfb853d1d95a'
+      - name: Check out exact pristine latest official graph
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $t = $env:TG_WALL_ROOT
+          $m = Get-Content (Join-Path $t 'Native-Windows-wallpaper-80c3989-swift644-native-manifest.json') -Raw | ConvertFrom-Json -AsHashtable
+          $src = Join-Path $t 'sA'
+          git init $src
+          git -C $src config core.autocrlf false
+          git -C $src config core.longpaths true
+          git -C $src remote add origin https://github.com/TelegramMessenger/telegram-macos.git
+          git -C $src fetch --no-tags --filter=blob:none --depth=1 origin $m.official_base
+          git -C $src sparse-checkout init --cone
+          git -C $src sparse-checkout set packages
+          git -C $src checkout --detach FETCH_HEAD
+          if ((git -C $src rev-parse HEAD) -ne $m.official_base -or (git -C $src rev-parse 'HEAD^{tree}') -ne $m.official_tree) { throw 'Wrong official base or tree' }
+          git -C $src -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom
+          if ((git -C (Join-Path $src 'packages/Loom') rev-parse HEAD) -ne $m.pinned_loom) { throw 'Wrong engine pin' }
+          foreach ($path in $m.before_git_blobs.Keys) {
+            if ((git -C $src hash-object $path) -ne $m.before_git_blobs[$path]) { throw "Wrong pristine blob: $path" }
+          }
+          if (git -C $src status --porcelain) { throw 'Initial source is not clean' }
+          foreach ($path in $m.shared_graph_blobs.Keys) {
+            if ((git -C $src hash-object $path) -ne $m.shared_graph_blobs[$path]) { throw "Wrong current pristine owner source $path" }
+          }
+          foreach ($path in $m.source_test_blobs.Keys) {
+            if ((git -C $src hash-object $path) -ne $m.source_test_blobs[$path]) { throw "Wrong pristine native test source $path" }
+          }
+      - name: Pristine production helper compile then full native A/B and canonical gates if time permits
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $t = $env:TG_WALL_ROOT
+          $m = Get-Content (Join-Path $t 'Native-Windows-wallpaper-80c3989-swift644-native-manifest.json') -Raw | ConvertFrom-Json -AsHashtable
+          $aSrc = Join-Path $t 'sA'
+          $bSrc = Join-Path $t 'sB'
+          $compilerFile = 'packages/PlatformServices/Sources/PlatformServices/PortableVideoMessageRenderer.swift'
+          $testFile = 'packages/DocumentXPC/Tests/DocumentProcessTests/DocumentProcessTests.swift'
+          $productFiles = @($m.before_git_blobs.Keys | Where-Object { $_ -ne $compilerFile })
+          $script:gateFailed = $false
+          function Flag([string]$message) {
+            $script:gateFailed = $true
+            Write-Host "GATE FAIL: $message"
+          }
+          # Preserve compiler diagnostic visibility after prior pristine A generic fatalError.
+          # The sampler records numeric counters, not process command lines, environment, handles or paths.
+          $resourceSample={
+            param([string]$path,[string]$phase)
+            try {
+              $os=Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+              $ps=@(Get-Process -Name 'swift*','clang*','link','lld*','cl' -ErrorAction SilentlyContinue)
+              $ws=($ps | Measure-Object WorkingSet64 -Sum).Sum
+              $priv=($ps | Measure-Object PrivateMemorySize64 -Sum).Sum
+              $disk=Get-PSDrive -Name ([IO.Path]::GetPathRoot($path)[0])
+              $mem=Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue
+              $row=[ordered]@{
+                utc=[DateTime]::UtcNow.ToString('o')
+                phase=$phase
+                totalPhysKiB=[long]$os.TotalVisibleMemorySize
+                freePhysKiB=[long]$os.FreePhysicalMemory
+                totalVirtualKiB=[long]$os.TotalVirtualMemorySize
+                freeVirtualKiB=[long]$os.FreeVirtualMemory
+                diskFreeBytes=[long]$disk.Free
+                compilerProcessCount=$ps.Count
+                compilerWorkingSetBytes=[long]$ws
+                compilerPrivateBytes=[long]$priv
+                committedBytes=if ($null -ne $mem) { [long]$mem.CommittedBytes } else { $null }
+                commitLimitBytes=if ($null -ne $mem) { [long]$mem.CommitLimit } else { $null }
+              }
+              Add-Content -LiteralPath $path -Value ($row | ConvertTo-Json -Compress) -Encoding utf8
+            } catch {
+              Add-Content -LiteralPath $path -Value (@{utc=[DateTime]::UtcNow.ToString('o');phase=$phase;sampleError=$_.Exception.GetType().Name} | ConvertTo-Json -Compress) -Encoding utf8
+            }
+          }
+          function Start-Resource-Trace([string]$tracePath) {
+            # One synchronous seed precedes the Swift process: no async-start race on a
+            # canonical incremental build. The same numeric sampler runs periodically in its job.
+            & $resourceSample $tracePath 'prebuild'
+            Start-Job -ArgumentList $tracePath,($resourceSample.ToString()) -ScriptBlock {
+              param([string]$path,[string]$sampleCode)
+              $sampler=[ScriptBlock]::Create($sampleCode)
+              while ($true) {
+                & $sampler $path 'concurrent'
+                Start-Sleep -Seconds 15
+              }
+            }
+          }
+          function Invoke-Native([string]$subcommand,$log, [string[]]$arguments) {
+            if ($subcommand -notin @('build','test')) { throw 'Unexpected Swift subcommand' }
+            $PSNativeCommandUseErrorActionPreference = $false
+            $building = $arguments -notcontains '--skip-build'
+            if ($building) { $arguments += '--verbose' }
+            Write-Host "Running swift $subcommand $($arguments -join ' ')"
+            Get-PSDrive -Name ([IO.Path]::GetPathRoot($t)[0]) | Select-Object Name, Used, Free | Out-String | Write-Host
+            Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize,FreePhysicalMemory,TotalVirtualMemorySize,FreeVirtualMemory | Out-String | Write-Host
+            $start=Get-Date
+            $trace=$null
+            $tracePath="$log.resources.jsonl"
+            $rc=999
+            $nativeStart=$null
+            if ($building) { $trace=Start-Resource-Trace $tracePath }
+            try {
+              # Every byte of PowerShell's decoded native merged output is retained in the complete
+              # invocation log and hashed/uploaded even on failure. Only excessive console line
+              # lengths are shortened, explicitly; test case/summary/error lines stay visible.
+              $nativeStart=Get-Date
+              swift $subcommand @arguments 2>&1 | ForEach-Object { $_.ToString() } | Tee-Object -FilePath $log | ForEach-Object {
+                $line=$_
+                if ($line.Length -gt 8192 -and $line -notmatch '(?i)(error:|warning:|fatalError|Test Case|Executed [0-9]+ tests?)') {
+                  Write-Host ($line.Substring(0,512)+" [CONSOLE ABBREVIATION: total $($line.Length) chars, complete line in retained invocation log] "+$line.Substring($line.Length-512))
+                } else { Write-Host $line }
+              }
+              $rc=$LASTEXITCODE
+            } finally {
+              $nativeElapsed=if ($null -ne $nativeStart) { ((Get-Date)-$nativeStart).TotalSeconds } else { 0 }
+              if ($null -ne $trace) {
+                Stop-Job -Job $trace -ErrorAction SilentlyContinue
+                Receive-Job -Job $trace -ErrorAction SilentlyContinue | Out-String | Write-Host
+                Remove-Job -Job $trace -Force -ErrorAction SilentlyContinue
+                if (Test-Path -LiteralPath $tracePath) {
+                  Write-Host "RESOURCE TRACE $tracePath"
+                  $seedSamples=0
+                  $concurrentSamples=0
+                  foreach ($sample in @(Get-Content -LiteralPath $tracePath)) {
+                    Write-Host $sample
+                    try {
+                      $row=$sample | ConvertFrom-Json
+                      if ($null -ne $row.freePhysKiB -and $null -ne $row.diskFreeBytes) {
+                        if ($row.phase -eq 'prebuild') { $seedSamples++ }
+                        elseif ($row.phase -eq 'concurrent') { $concurrentSamples++ }
+                      }
+                    } catch {}
+                  }
+                  Write-Host "RESOURCE TRACE valid seed=$seedSamples concurrent=$concurrentSamples nativeElapsedSeconds=$nativeElapsed"
+                  if ($seedSamples -ne 1) { Flag "$log missing unique synchronous numeric resource seed" }
+                  if ($nativeElapsed -gt 30 -and $concurrentSamples -lt 1) { Flag "$log slow native invocation missing concurrent resource sample" }
+                } else { Flag "$log missing resource trace" }
+              }
+            }
+            Write-Host "Swift exit code $rc; full output also in $log"
+            $lines=@(Get-Content -LiteralPath $log)
+            if ($building -and $rc -ne 0 -and -not ($lines -match '(?:Build complete!|Build of product ''[^'']+'' complete!)')) {
+              # Collect relevant host event metadata, not arbitrary event bodies or process environments.
+              $events=Join-Path $t ((Split-Path $log -Leaf)+'.windows-events.txt')
+              $items=@()
+              foreach ($filter in @(
+                @{LogName='System'; ID=2004; StartTime=$start},
+                @{LogName='Application'; ID=1000,1001; StartTime=$start}
+              )) {
+                $items+=@(Get-WinEvent -FilterHashtable $filter -ErrorAction SilentlyContinue | Select-Object TimeCreated,Id,ProviderName,LevelDisplayName)
+              }
+              if ($items.Count -eq 0) {
+                'No matching resource-exhaustion/application-crash events returned; absence does not prove memory sufficient.' | Set-Content -LiteralPath $events
+              } else { $items | Format-List | Out-String | Set-Content -LiteralPath $events }
+              Get-Content -LiteralPath $events | ForEach-Object { Write-Host $_ }
+            }
+            return @{ code=$rc; lines=$lines }
+          }
+          function Invoke-Tests($log,[string[]]$arguments) {
+            $source=if ($log -match '[/\\]A-(full|canonical)\.log$|[/\\]pair-[1-8]-A\.log$') { $aSrc } else { $bSrc }
+            $arm=if ($source -eq $aSrc) { 'A' } else { 'B' }
+            Verify-Arm $arm
+            try { $actual=Invoke-Native 'test' $log $arguments }
+            finally { $afterTest=Write-SourceWitness $source "arm-$arm-after-native-$(Split-Path $log -Leaf)" }
+            Verify-Arm $arm
+            return $actual
+          }
+          function Resolve-BinPath([string]$source,[string]$scratch) {
+            $reported=@(swift build --build-system native --package-path "$source/packages/DocumentXPC" --scratch-path $scratch -c debug --show-bin-path)
+            if ($LASTEXITCODE -ne 0 -or $reported.Count -lt 1) { throw 'SwiftPM could not report actual native product path' }
+            $dir=(Resolve-Path -LiteralPath ($reported[-1].Trim())).Path
+            $root=(Resolve-Path -LiteralPath $scratch).Path.TrimEnd('\')+'\'
+            if (-not $dir.StartsWith($root,[StringComparison]::OrdinalIgnoreCase)) { throw "Native product path escaped scratch: $dir" }
+            Write-Host "Resolved actual native bin path $dir"
+            return $dir
+          }
+          function Read-Cases([string[]]$lines, [string]$label) {
+            $results = [ordered]@{}
+            foreach ($line in $lines) {
+              if ($line -match "^\s*Test Case '([^']+)' (passed|failed|skipped) \(") {
+                $name = $Matches[1]; $status = $Matches[2]
+                if ($results.Contains($name)) { Flag "$label duplicate XCTest result: $name" }
+                $results[$name] = $status
+              }
+            }
+            return ,$results
+          }
+          function Check-Cases($result, [string[]]$names, [string[]]$expectedFailed, [string]$label) {
+            $rows = Read-Cases $result.lines $label
+            if ($rows.Count -ne $names.Count) {
+              Flag "$label ran $($rows.Count) unique cases; expected $($names.Count)"
+            } elseif (Compare-Object @($rows.Keys | Sort-Object) @($names | Sort-Object)) {
+              Flag "$label wrong named XCTest set"
+            }
+            foreach ($name in $names) {
+              $want = if ($expectedFailed -contains $name) { 'failed' } else { 'passed' }
+              if ($rows[$name] -ne $want) { Flag "$label $name result $($rows[$name]); expected $want" }
+            }
+            if ($expectedFailed.Count -eq 0) {
+              if ($result.code -ne 0 -or -not ($result.lines -match "Executed $($names.Count) tests?, with 0 failures")) {
+                Flag "$label nonzero exit or missing all-passing summary"
+              }
+            } else {
+              if ($result.code -eq 0 -or -not ($result.lines -match "Executed $($names.Count) tests?, with [1-9][0-9]* failures")) {
+                Flag "$label false RED or absent complete failing summary"
+              }
+            }
+            $passed=@($rows.Values | Where-Object {$_ -eq 'passed'}).Count
+            $failed=@($rows.Values | Where-Object {$_ -eq 'failed'}).Count
+            $skipped=@($rows.Values | Where-Object {$_ -eq 'skipped'}).Count
+            Write-Host "PAIR RESULT $label : $passed passed, $failed failed, $skipped skipped, $($rows.Count) unique cases, exit=$($result.code)"
+            return ,$rows
+          }
+          $script:witnessCount=0
+          function Write-SourceWitness([string]$source,[string]$label) {
+            $engine=Join-Path $source 'packages/Loom'
+            $script:witnessCount++
+            $safe=$label -replace '[^a-zA-Z0-9-]','-'
+            $name='source-witness-{0:D4}-{1}.json' -f $script:witnessCount,$safe
+            $entry=[ordered]@{
+              label=$label
+              sourceHead=(git -C $source rev-parse HEAD)
+              sourceTree=(git -C $source rev-parse 'HEAD^{tree}')
+              gitlink=(git -C $source rev-parse 'HEAD:packages/Loom')
+              engineHead=(git -C $engine rev-parse HEAD)
+              engineTree=(git -C $engine rev-parse 'HEAD^{tree}')
+              status=@(git -C $source status --porcelain=v1 --untracked-files=all --ignore-submodules=none)
+              trackedNames=@(git -C $source diff --name-only --ignore-submodules=dirty)
+              trackedFull=@(git -C $source diff --name-status --ignore-submodules=none)
+              stagedNames=@(git -C $source diff --cached --name-only --ignore-submodules=none)
+              untracked=@(git -C $source ls-files --others --exclude-standard)
+              engineStatus=@(git -C $engine status --porcelain=v1 --untracked-files=all --ignore-submodules=none)
+              engineTracked=@(git -C $engine diff --name-status --ignore-submodules=none)
+              engineStaged=@(git -C $engine diff --cached --name-only --ignore-submodules=none)
+              engineUntracked=@(git -C $engine ls-files --others --exclude-standard)
+            }
+            $json=ConvertTo-Json -InputObject $entry -Depth 6
+            $json | Set-Content -LiteralPath (Join-Path $t $name)
+            Write-Host "SOURCE WITNESS $name"
+            Write-Host $json
+            return ,$entry
+          }
+          function Assert-SourceState([string]$source,[string]$label,[string[]]$expectedTracked) {
+            $w=Write-SourceWitness $source $label
+            if ($w.sourceHead -ne $m.official_base -or $w.sourceTree -ne $m.official_tree -or $w.gitlink -ne $m.pinned_loom -or $w.engineHead -ne $m.pinned_loom) { throw "$label wrong official graph in source-integrity witness" }
+            if ($w.stagedNames.Count -ne 0 -or $w.engineStatus.Count -ne 0 -or $w.engineTracked.Count -ne 0 -or $w.engineStaged.Count -ne 0 -or $w.engineUntracked.Count -ne 0) { throw "$label unexpected staged or dirty engine state; exact path witness retained" }
+            # Native backend intentionally must generate the original fixture resource form without
+            # the default SwiftBuild Touch bug. ZERO untracked allowances; never clean/reset/rename.
+            if ($w.untracked.Count -ne 0) { throw "$label unexpected untracked paths; exact path witness retained" }
+            if ($w.trackedNames.Count -ne $expectedTracked.Count) { throw "$label unexpected tracked change count; exact witness retained" }
+            if ($expectedTracked.Count -gt 0 -and (Compare-Object @($w.trackedNames | Sort-Object) @($expectedTracked | Sort-Object))) { throw "$label unexpected tracked source paths; exact witness retained" }
+            if ($w.status.Count -ne $expectedTracked.Count) { throw "$label unexpected source status rows; exact witness retained" }
+          }
+          function Verify-Arm([string]$arm) {
+            if ($arm -notin @('A','B')) { throw 'Invalid arm' }
+            $source = if ($arm -eq 'A') { $aSrc } else { $bSrc }
+            $want = if ($arm -eq 'A') { @($testFile) } else { @($productFiles) }
+            if ((git -C $source rev-parse HEAD) -ne $m.official_base -or (git -C $source rev-parse 'HEAD^{tree}') -ne $m.official_tree) { throw "Wrong arm $arm public base" }
+            if ((git -C (Join-Path $source 'packages/Loom') rev-parse HEAD) -ne $m.pinned_loom) { throw "Wrong arm $arm engine pin" }
+            Assert-SourceState $source "arm-$arm" $want
+            foreach ($path in $m.before_git_blobs.Keys) {
+              $expected = if ($want -contains $path) { $m.after_git_blobs[$path] } else { $m.before_git_blobs[$path] }
+              if ((git -C $source hash-object $path) -ne $expected) { throw "Wrong arm $arm source bytes: $path" }
+            }
+            foreach ($path in $m.shared_graph_blobs.Keys) {
+              if ((git -C $source hash-object $path) -ne $m.shared_graph_blobs[$path]) { throw "Changed current owner isolation/inflate source in $arm : $path" }
+            }
+            foreach ($path in $m.source_test_blobs.Keys) {
+              $expected=if ($path -eq $testFile) { $m.after_git_blobs[$path] } else { $m.source_test_blobs[$path] }
+              if ((git -C $source hash-object $path) -ne $expected) { throw "Non-pristine test source $path in $arm" }
+            }
+            $untracked=@(git -C $source ls-files --others --exclude-standard)
+            if ($untracked.Count -ne 0) { throw "Unexpected untracked source in $arm" }
+            git -C $source diff --check
+          }
+          $script:legacyResourceProofCount=0
+          function Verify-NativeResourceBundle([string]$source,[string]$dir,[string]$label) {
+            # Native SwiftPM 6.4.4 uses Triple.nsbundleExtension (.resources on Windows).
+            # Require genuine built legacy folder/resources; never manufacture/rename/copy a bundle.
+            $bundle=Join-Path $dir $m.expected_ordinary_resource_bundle
+            $opposite=Join-Path $dir $m.expected_opposite_backend_bundle_absent
+            if (-not (Test-Path -LiteralPath $bundle -PathType Container) -or ((Get-Item -LiteralPath $bundle).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "$label expected actual native-backend .resources directory not produced" }
+            if (Test-Path -LiteralPath $opposite) { throw "$label unexpected SwiftBuild .bundle in fresh native-backend output" }
+            $items=@()
+            foreach ($name in @('latinmodern-math.otf','latinmodern-math.plist')) {
+              $relative='packages/SwiftMath/Sources/SwiftMath/Resources/'+$name
+              $sourcePath=Join-Path $source $relative
+              $built=Join-Path $bundle $name
+              $expected=$m.swiftmath_resource_source_fingerprints[$relative]
+              foreach ($f in @($sourcePath,$built)) {
+                if (-not (Test-Path -LiteralPath $f -PathType Leaf) -or ((Get-Item -LiteralPath $f).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "$label actual regular native resource unavailable: $f" }
+              }
+              $sourceSHA=(Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash.ToLowerInvariant()
+              $builtSHA=(Get-FileHash -LiteralPath $built -Algorithm SHA256).Hash.ToLowerInvariant()
+              $bytes=(Get-Item -LiteralPath $built).Length
+              if ((git -C $source hash-object $relative) -ne $expected.git_blob -or $sourceSHA -cne $expected.sha256 -or $builtSHA -cne $sourceSHA -or $bytes -ne $expected.bytes) { throw "$label actual native resource does not match exact tracked source: $name" }
+              $items+=@{name=$name;source=$relative;sourceGitBlob=$expected.git_blob;sourceSHA256=$sourceSHA;nativeSHA256=$builtSHA;bytes=$bytes}
+            }
+            $script:legacyResourceProofCount++
+            $proof=Join-Path $t ('native-legacy-resource-proof-{0:D4}.json' -f $script:legacyResourceProofCount)
+            $entry=[ordered]@{label=$label;backend='native';actualBundle=$bundle;oppositeBundleAbsent=$true;resources=$items}
+            ConvertTo-Json -InputObject $entry -Depth 6 | Set-Content -LiteralPath $proof
+            Write-Host "NATIVE RESOURCE BUNDLE PASS $label $bundle exactly both original font resources; no SwiftBuild .bundle alias. Proof $proof"
+          }
+          function Helper-Binaries([string]$scratch, [string]$label, $expected) {
+            $results = @{}
+            $source = if ($scratch -eq $aScratch) { $aSrc } elseif ($scratch -eq $bScratch) { $bSrc } else { throw 'Unexpected helper scratch' }
+            $arm=if ($source -eq $aSrc) { 'A' } else { 'B' }
+            Verify-Arm $arm
+            try { $dir=Resolve-BinPath $source $scratch }
+            finally { $binWitness=Write-SourceWitness $source "arm-$arm-after-bin-path-$label" }
+            Verify-Arm $arm
+            Verify-NativeResourceBundle $source $dir $label
+            foreach ($name in @('DocumentService.exe','DocumentFastService.exe','DocumentRecognitionService.exe')) {
+              $file=Join-Path $dir $name
+              if (-not (Test-Path $file -PathType Leaf)) { throw "$label missing actual helper executable $file" }
+              $size=(Get-Item $file).Length
+              $digest=(Get-FileHash $file -Algorithm SHA256).Hash
+              $results[$name]=@{ size=$size; sha256=$digest }
+              Write-Host "HELPER BINARY $label $name bytes=$size sha256=$digest"
+              if ($null -ne $expected -and ($size -ne $expected[$name].size -or $digest -ne $expected[$name].sha256)) {
+                Flag "$label altered tested helper binary $name"
+              }
+            }
+            return $results
+          }
+          $aScratch = Join-Path $t 'b0-full'
+          $bScratch = Join-Path $t 'b1-full'
+          foreach ($d in @($aScratch,$bScratch,(Join-Path $t 'iso'))) {
+            if (Test-Path $d) { throw "Fresh scratch should not exist: $d" }
+          }
+          $aArgs=@('--package-path',"$aSrc/packages/DocumentXPC",'--scratch-path',$aScratch,'-c','debug','--jobs','2','--build-system','native')
+          $bArgs=@('--package-path',"$bSrc/packages/DocumentXPC",'--scratch-path',$bScratch,'-c','debug','--jobs','2','--build-system','native')
+          # Exact current, unmodified product first. A uses the same compiler, sources and native
+          # scratch for later stock full RED; only the declared test guard patch is applied AFTER this.
+          Assert-SourceState $aSrc 'pristine-before-build' @()
+          # Record actual source status even if the native build fails, before any SwiftPM query.
+          try { $pristine=Invoke-Native 'build' "$t/pristine-product.log" ($aArgs+@('--product','DocumentFastService')) }
+          finally { $postBuild=Write-SourceWitness $aSrc 'pristine-after-build' }
+          if ($pristine.code -ne 0 -or -not ($pristine.lines -match '(?:Build complete!|Build of product ''[^'']+'' complete!)')) { throw 'Pristine official Swift6.4.4 production helper compile failed; no candidate/test runs' }
+          Assert-SourceState $aSrc 'pristine-before-bin-path' @()
+          try { $pristineBin=Resolve-BinPath $aSrc $aScratch }
+          finally { $postBin=Write-SourceWitness $aSrc 'pristine-after-bin-path' }
+          Assert-SourceState $aSrc 'pristine-after-bin-path-strict' @()
+          Verify-NativeResourceBundle $aSrc $pristineBin 'pristine-native-backend'
+          $pristineExe=Join-Path $pristineBin 'DocumentFastService.exe'
+          if (-not (Test-Path -LiteralPath $pristineExe -PathType Leaf)) { throw 'Pristine product completed without actual native DocumentFastService.exe' }
+          Write-Host "PRISTINE COMPILE PASS helper bytes=$((Get-Item -LiteralPath $pristineExe).Length) sha256=$((Get-FileHash -LiteralPath $pristineExe -Algorithm SHA256).Hash)"
+          Assert-SourceState $aSrc 'pristine-before-test-adaptation' @()
+          foreach ($group in @($m.before_git_blobs,$m.shared_graph_blobs,$m.source_test_blobs)) {
+            foreach ($path in $group.Keys) { if ((git -C $aSrc hash-object $path) -ne $group[$path]) { throw "Pristine source fingerprint changed: $path" } }
+          }
+          $help=(swift test --build-system native --help-hidden) -join ' '
+          if ($LASTEXITCODE -ne 0 -or $help -notmatch '--experimental-test-entry-point-path' -or $help -notmatch '--enable-test-discovery' -or $help -notmatch '--disable-swift-testing') { throw 'Pristine compile succeeded but supplemental canonical entrypoint flags unavailable; do not claim test proof' }
+          $elapsed=([DateTime]::UtcNow-[DateTime]::Parse($env:TG_SWIFT644_START).ToUniversalTime()).TotalMinutes
+          Write-Host "Pristine compile completed; elapsed job minutes=$elapsed"
+          if ($elapsed -gt 25) { throw 'Pristine compile succeeded but remaining bounded budget under 30m; full native gates not run, no feature proof' }
+          if ($script:gateFailed) { throw 'Pristine compile resource evidence gate failed; no full feature run' }
+          $testPatch=Join-Path $t 'Windows-wallpaper-tests-only.patch'
+          git -C $aSrc apply --check $testPatch
+          git -C $aSrc apply $testPatch
+          Verify-Arm 'A'
+          # Independently checked-out A and B source directories of equal-length paths; prepared before A/B builds.
+          # This prevents manifest switching or source touching between exact skip-build cold comparisons.
+          git init $bSrc
+          git -C $bSrc config core.autocrlf false
+          git -C $bSrc config core.longpaths true
+          git -C $bSrc remote add origin https://github.com/TelegramMessenger/telegram-macos.git
+          git -C $bSrc fetch --no-tags --filter=blob:none --depth=1 origin $m.official_base
+          git -C $bSrc sparse-checkout init --cone
+          git -C $bSrc sparse-checkout set packages
+          git -C $bSrc checkout --detach FETCH_HEAD
+          if ((git -C $bSrc rev-parse HEAD) -ne $m.official_base -or (git -C $bSrc rev-parse 'HEAD^{tree}') -ne $m.official_tree) { throw 'Wrong candidate official base/tree' }
+          git -C $bSrc -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom
+          if ((git -C (Join-Path $bSrc 'packages/Loom') rev-parse HEAD) -ne $m.pinned_loom) { throw 'Wrong candidate engine pin' }
+          foreach ($path in $m.before_git_blobs.Keys) {
+            if ((git -C $bSrc hash-object $path) -ne $m.before_git_blobs[$path]) { throw "Wrong B pristine blob: $path" }
+          }
+          if (git -C $bSrc status --porcelain) { throw 'Candidate source initially not clean' }
+          $product=Join-Path $t 'Windows-wallpaper-product.patch'
+          git -C $bSrc apply --check $product
+          git -C $bSrc apply $product
+          Verify-Arm 'A'
+          Verify-Arm 'B'
+          'Latest owner isolation/helpers/fonts/strict inflate/ContentDigest/PlatformServices graph verified. Official Swift6.4.4 ARM64 hash-pinned compiler, supported explicit native backend for all builds/tests/path queries; actual .resources output proved without alias and pristine helper compile passed before exact test-only adaptation. Fresh B, same 239 stock/canonical and native repeats. Earlier default SwiftBuild A205 portable passes but process fixture aborted missing .resources. Prior 6.2 failures separately reported. Cold --skip-build tests unchanged. Exact upstream compiler fix d08ab103 in BOTH arms; no #3490 overlay. A: test-only changes. B: exact 4-file product only. Both arms use identical documented wallpaper test adaptation; cancellation test body and five-second startup deadline unchanged.' >> $env:GITHUB_STEP_SUMMARY
+          $redNames=@($m.windows_expected_red_failures | ForEach-Object { "DocumentProcessTests.$_" })
+          $fullNames=@($m.full_document_xctest_names)
+          $processNames=@($m.windows_document_process | ForEach-Object { "DocumentProcessTests.$_" })
+          $isoNames=@($m.windows_isolated_process | ForEach-Object { "IsolatedProcessTests.$_" })
+          $cancellation='DocumentProcessTests.testACancelledRequestStaysSilentAndTheHelperGoesOn'
+          # Stock FULL native A and B (independent stock SwiftPM discovery order is measured, not fixed). Collect both if complete even when an existing test fails;
+          # remember every gate failure and refuse final success. An incomplete build cannot be a RED proof.
+          $r=Invoke-Tests "$t/A-full.log" $aArgs
+          $aRows=Check-Cases $r $fullNames $redNames 'A STOCK full RED'
+          if ($aRows.Count -ne 239 -or -not ($r.lines -match '(?:Build complete!|Build of product ''[^'']+'' complete!)')) { throw 'A did not compile and run a complete full suite' }
+          function Check-RED-Assertions($result,[string]$label) {
+            $expected=@{
+              'DocumentProcessTests.testWallpaperSVGAndGzipRenderThroughBothPrograms'=1;
+              'DocumentProcessTests.testWallpaperPatternSlotsAreTintedAndMetadataMatchesTheirGeometry'=1;
+              'DocumentProcessTests.testWallpaperRefusesMalformedWireAndUnsafeContentWithoutLosingTheHelper'=7
+            }
+            foreach ($name in $expected.Keys) {
+              $found=@($result.lines -match ": error: $([regex]::Escape($name)) : (XCTUnwrap|XCTAssertNotNil|XCTAssertEqual) failed")
+              if ($found.Count -ne $expected[$name]) { Flag "$label intended assertion count for $name was $($found.Count), need $($expected[$name])" }
+            }
+            if (-not ($result.lines -match 'Executed 239 tests, with 9 failures')) { Flag "$label expected exact complete 239 / 9 assertion summary" }
+          }
+          Check-RED-Assertions $r 'stock A'
+          $aBinaries=Helper-Binaries $aScratch 'A full' $null
+          Verify-Arm 'B'
+          $g=Invoke-Tests "$t/B-full.log" $bArgs
+          $bRows=Check-Cases $g $fullNames @() 'B STOCK full GREEN'
+          if ($bRows.Count -ne 239 -or -not ($g.lines -match '(?:Build complete!|Build of product ''[^'']+'' complete!)')) { throw 'B did not compile and run a complete full suite' }
+          $bBinaries=Helper-Binaries $bScratch 'B full' $null
+          $stockSame=(($aRows.Keys -join '|') -ceq ($bRows.Keys -join '|'))
+          Write-Host "Stock SwiftPM complete invocation order equal=$stockSame (informational order only; all ordinary stock case results and exit status remain mandatory)."
+          function Report-Method-Order($rows,[string]$label) {
+            $seq=@($rows.Keys)
+            $idx=[array]::IndexOf($seq,$cancellation)
+            Write-Host "CANCELLATION INDEX (zero-based) $label = $idx"
+            if ($idx -lt 0) { Flag "$label missing cancellation in full invocation" }
+          }
+          Report-Method-Order $aRows 'stock A'
+          Report-Method-Order $bRows 'stock B'
+          # Record real executable size delta; no assumptions about startup delay.
+          foreach ($name in $aBinaries.Keys) {
+            $delta=$bBinaries[$name].size - $aBinaries[$name].size
+            Write-Host "HELPER SIZE DELTA $name bytes=$delta"
+          }
+          # Exact cold-start cancellation tests, four per arm in a balanced alternating sequence.
+          # New XCTest invocation and unchanged test fixture create a fresh helper folder/process each time.
+          $index=0
+          foreach ($arm in $m.paired_cancellation_order) {
+            $index++
+            Verify-Arm $arm
+            $arguments=if ($arm -eq 'A') { $aArgs } else { $bArgs }
+            $scratch=if ($arm -eq 'A') { $aScratch } else { $bScratch }
+            $expectedBinaries=if ($arm -eq 'A') { $aBinaries } else { $bBinaries }
+            $paired=Invoke-Tests "$t/pair-$index-$arm.log" ($arguments+@('--skip-build','--filter',$cancellation))
+            $null=Check-Cases $paired @($cancellation) @() "exact cold pair $index arm $arm"
+            $null=Helper-Binaries $scratch "cold pair $index arm $arm" $expectedBinaries
+          }
+          # Mandatory actual process rerun and native companion isolation, regardless of earlier test failures
+          # when the binaries are complete. No skip/soft pass: any earlier failure remains final NO-GO.
+          Verify-Arm 'B'
+          $repeat=Invoke-Tests "$t/B-process-repeat.log" ($bArgs+@('--skip-build','--filter','DocumentProcessTests'))
+          $null=Check-Cases $repeat $processNames @() 'B exact fresh process repeat'
+          $null=Helper-Binaries $bScratch 'B fresh process repeat' $bBinaries
+          $isoArgs=@('--package-path',"$bSrc/packages/PlatformIsolation",'--scratch-path',"$t/iso",'-c','debug','--jobs','2','--build-system','native','--filter','IsolatedProcessTests')
+          $iso=Invoke-Tests "$t/B-isolation.log" $isoArgs
+          $null=Check-Cases $iso $isoNames @() 'B existing native AppContainer checks'
+          if (-not ($iso.lines -match '(?:Build complete!|Build of product ''[^'']+'' complete!)')) { Flag 'Isolation diagnostic did not complete build' }
+          # Separate, supplemental single-process run, AFTER unmodified stock A/B + cold/companion.
+          # Only the SwiftPM test runner entry point changes, outside both source trees.
+          # Never edits product, owner tests, a generated source, test timeouts, per-class discovery,
+          # helper binaries or the launcher. Ordinary stock full outcomes above remain sticky.
+          $entry=Join-Path $t 'CanonicalEntry.swift'
+          $entryHash=(Get-FileHash $entry -Algorithm SHA256).Hash
+          if ($entryHash -ne $m.payload_sha256['CanonicalEntry.swift']) { throw 'Incorrect external entry point' }
+          $canonArgs=@('--experimental-test-entry-point-path',$entry,'--enable-test-discovery','--disable-swift-testing')
+          $expectedCanon=@($m.expected_canonical_names)
+          $canonicalRows=@{}
+          foreach ($arm in @('A','B')) {
+            Verify-Arm $arm
+            $arguments=if ($arm -eq 'A') { $aArgs } else { $bArgs }
+            $scratch=if ($arm -eq 'A') { $aScratch } else { $bScratch }
+            $binaries=if ($arm -eq 'A') { $aBinaries } else { $bBinaries }
+            $actual=Invoke-Tests "$t/$arm-canonical.log" ($arguments+$canonArgs)
+            $expectFail=@()
+            if ($arm -eq 'A') { $expectFail=$redNames }
+            $row=Check-Cases $actual $fullNames $expectFail "$arm supplemental canonical single process"
+            if ($arm -eq 'A') { Check-RED-Assertions $actual 'canonical A' }
+            if ($row.Count -ne 239 -or -not ($actual.lines -match '(?:Build complete!|Build of product ''[^'']+'' complete!)')) { Flag "$arm incomplete supplemental canonical full build" }
+            if (($row.Keys -join '|') -cne ($expectedCanon -join '|')) { Flag "$arm canonical order differs from frozen 239 names" }
+            $stock=if ($arm -eq 'A') { $aRows } else { $bRows }
+            $classes=@($fullNames | ForEach-Object { $_.Split('.')[0] } | Sort-Object -Unique)
+            foreach ($cls in $classes) {
+              $prefix="$cls."
+              $stockMethods=@($stock.Keys | Where-Object { $_.StartsWith($prefix) })
+              $canonicalMethods=@($row.Keys | Where-Object { $_.StartsWith($prefix) })
+              if (($stockMethods -join '|') -cne ($canonicalMethods -join '|')) { Flag "$arm canonical changed within-class order for $cls" }
+            }
+            $marker=@($actual.lines -match '^CANONICAL-XCTEST-ENTRY-V1 pid=[1-9][0-9]* classes=')
+            if ($marker.Count -ne 1) { Flag "$arm no unique canonical entry runtime marker" }
+            $stockLog=if ($arm -eq 'A') { $r.lines } else { $g.lines }
+            if ($stockLog -match '^CANONICAL-XCTEST-ENTRY-V1') { Flag "$arm ordinary stock did not use unmodified entry point" }
+            $allStarts=@($actual.lines -match "^Test Suite 'All tests' started")
+            if ($allStarts.Count -ne 1) { Flag "$arm canonical full suite startup count was $($allStarts.Count), expected one" }
+            Report-Method-Order $row "canonical $arm"
+            $canonicalRows[$arm]=$row
+            $null=Helper-Binaries $scratch "$arm after supplemental canonical" $binaries
+            Verify-Arm $arm
+          }
+          if (($canonicalRows['A'].Keys -join '|') -cne ($canonicalRows['B'].Keys -join '|')) { Flag 'Different A/B canonical full runtime orders' }
+          Verify-Arm 'A'
+          Verify-Arm 'B'
+          foreach ($source in @($aSrc,$bSrc)) {
+            if (git -C (Join-Path $source 'packages/Loom') status --porcelain) { throw 'Engine pin was modified' }
+          }
+          if ($script:gateFailed) {
+            'NO-GO: at least one exact native or supplemental diagnostic gate failed. Complete raw outputs and named results are above; never substitute retries or observations for all-passing strict original gates.' >> $env:GITHUB_STEP_SUMMARY
+            throw 'Strict paired native verification failed; do not publish'
+          }
+          'GO: 80c3989f official Swift6.4.4 native backend ordinary stock full A: 236 controls, exactly three expected feature-negative cases/nine assertions; stock B: 239/239. Eight balanced 4+4 cold cancellation tests, B native process repeat 34/34, actual AppContainer 11/11. Additional single-process deterministic XCTest entry point runs all 239 cases in the same declared order in BOTH arms, same intended A failures, B 239/239. Stock global order measured independently, not claimed deterministic. No compiler overlay or timeout change. Same documented wallpaper test adaptation in A/B; no additional test-body edits in canonical diagnostic. No app launch claim.' >> $env:GITHUB_STEP_SUMMARY
+      - name: Hash complete native invocation and resource logs
+        if: always()
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'svgwall80c3989-swift644-native-evidence'
+          if (Test-Path $out) { throw 'Refusing to overwrite an existing evidence folder' }
+          New-Item $out -ItemType Directory | Out-Null
+          $allowed='^(?:pristine-product|A-full|B-full|pair-[1-8]-[AB]|B-process-repeat|B-isolation|A-canonical|B-canonical)\.log(?:\.resources\.jsonl|\.windows-events\.txt)?$'
+          $rows=@()
+          if ($env:TG_WALL_ROOT -and (Test-Path $env:TG_WALL_ROOT)) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $env:TG_WALL_ROOT -File | Where-Object { $_.Name -match $allowed -or $_.Name -match '^source-witness-[0-9]{4}-[a-zA-Z0-9-]+\.json$' -or $_.Name -match '^native-legacy-resource-proof-[0-9]{4}\.json$' })) {
+              Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $out $f.Name)
+              $dst=Join-Path $out $f.Name
+              $rows+=@{name=$f.Name; bytes=$f.Length; sha256=(Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash}
+            }
+          }
+          $toolProof=Join-Path $env:RUNNER_TEMP 'swift644-toolchain-proof.json'
+          if (Test-Path -LiteralPath $toolProof -PathType Leaf) {
+            $dst=Join-Path $out 'swift644-toolchain-proof.json'
+            Copy-Item -LiteralPath $toolProof -Destination $dst
+            $rows+=@{name='swift644-toolchain-proof.json'; bytes=(Get-Item -LiteralPath $dst).Length; sha256=(Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash}
+          }
+          ConvertTo-Json -InputObject @($rows) -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'SHA256-MANIFEST.json')
+          Write-Host "Archived $($rows.Count) allowlisted complete native logs/resource samples; excludes sources, helpers, binaries, environment and credentials."
+      - name: Retain diagnostic evidence even when a native gate fails
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: documentxpc-80c3989-swift644-native-backend-evidence
+          path: ${{ runner.temp }}/svgwall80c3989-swift644-native-evidence/
+          retention-days: 7
+          if-no-files-found: error
