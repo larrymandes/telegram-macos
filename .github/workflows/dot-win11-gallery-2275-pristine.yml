@@ -1,0 +1,209 @@
+name: Gallery 2275 pristine Windows ARM64 filename probe
+'on':
+  push:
+    branches:
+    - dot-win11-2275-filecontentkind-probe-72f0840
+permissions:
+  contents: read
+jobs:
+  pristine:
+    if: github.repository == 'larrymandes/telegram-macos' && github.event.repository.private == false
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+    - name: Confirm standard Windows 11 ARM64
+      run: |
+        $os = Get-CimInstance Win32_OperatingSystem
+        if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000 -or [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') { throw 'Expected native Windows 11 ARM64' }
+        $os | Select-Object Caption, Version, BuildNumber
+        "TG_SWIFT644_START=$([DateTime]::UtcNow.ToString('o'))" >> $env:GITHUB_ENV
+    - name: Install official Swift 6.4.4 ARM64 only after exact published SHA256 validation
+      run: |
+        $ErrorActionPreference='Stop'
+        $PSNativeCommandUseErrorActionPreference=$true
+        $url='https://download.swift.org/swift-6.4.4-release/windows10-arm64/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10-arm64.exe'
+        # Official isolated-parsers-windows CI uses 6.4.4. ARM64 hash from Microsoft's
+        # published Swift.Toolchain/6.4.4 WinGet manifest (blob b62694cac813142d79c9032bc8ac6924d3d3bf5a).
+        $expected='c7865122918fb87849f0d941945552aef6ede12290d45c7d3dfe5256011c52c6'
+        $installer=Join-Path $env:RUNNER_TEMP 'swift-6.4.4-official-arm64.exe'
+        $proof=Join-Path $env:RUNNER_TEMP 'swift644-toolchain-proof.json'
+        $record=[ordered]@{url=$url;expectedSha256=$expected;expectedBytes=1627007096}
+        try {
+          if (Test-Path -LiteralPath $installer) { throw 'Refusing pre-existing installer' }
+          curl.exe --fail --location --retry 2 --max-time 480 --output $installer $url
+          $record['actualBytes']=(Get-Item -LiteralPath $installer).Length
+          $record['actualSha256']=(Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($record.actualBytes -ne 1627007096 -or $record.actualSha256 -cne $expected) { throw 'Official installer byte/hash mismatch before execution' }
+          $signature=Get-AuthenticodeSignature -LiteralPath $installer
+          $record['authenticodeStatus']=$signature.Status.ToString()
+          if ($signature.SignerCertificate) { $record['authenticodeSigner']=$signature.SignerCertificate.Subject }
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Apple') { throw 'Unexpected installer Authenticode status; do not execute' }
+          Write-Host "Verified published Swift ARM64 installer SHA256 $expected, bytes=$($record.actualBytes), Authenticode=$($record.authenticodeStatus)."
+          $ilog=Join-Path $env:RUNNER_TEMP 'swift644-install.log'
+          $install=Start-Process -FilePath $installer -ArgumentList @('/quiet','/norestart','/log',('"'+$ilog+'"')) -Wait -PassThru -Verb RunAs
+          $record['installerExit']=$install.ExitCode
+          if ($install.ExitCode -ne 0) { throw "Installer exit $($install.ExitCode); no restart" }
+          $root=Join-Path $env:LOCALAPPDATA 'Programs/Swift'
+          $bins=@(Get-ChildItem -LiteralPath (Join-Path $root 'Toolchains') -Directory | Where-Object { $_.Name -like '6.4.4*' } | ForEach-Object { Join-Path $_.FullName 'usr/bin' } | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'swift.exe') -PathType Leaf })
+          if ($bins.Count -ne 1) { throw 'Expected one installed Swift6.4.4 toolchain binary directory' }
+          $bin=$bins[0]
+          $sdk=Join-Path $root 'Platforms/6.4.4/Windows.platform/Developer/SDKs/Windows.sdk'
+          if (-not (Test-Path -LiteralPath $sdk -PathType Container)) { throw 'Expected installed Swift6.4.4 Windows SDK path' }
+          # Swift compiler release source uses Runtimes/<exact version>/usr/bin after stripping
+          # toolchain attributes. Confirm the exact installer-registered runtime path, rather than
+          # copying arbitrary Machine/User environment variables or choosing a different toolchain.
+          $runtime=Join-Path $root 'Runtimes/6.4.4/usr/bin'
+          if (-not (Test-Path -LiteralPath $runtime -PathType Container)) { throw 'Expected exact installed Swift6.4.4 runtime directory' }
+          $runtime=(Resolve-Path -LiteralPath $runtime).Path.TrimEnd('\')
+          $registeredRuntime=$false
+          foreach ($scope in @('User','Machine')) {
+            $registered=[Environment]::GetEnvironmentVariable('Path',$scope)
+            foreach ($part in @($registered -split ';' | Where-Object { $_ })) {
+              $expanded=[Environment]::ExpandEnvironmentVariables($part.Trim().Trim('"'))
+              if (-not (Test-Path -LiteralPath $expanded -PathType Container)) { continue }
+              $resolved=(Resolve-Path -LiteralPath $expanded).Path.TrimEnd('\')
+              if ($resolved -eq $runtime) { $registeredRuntime=$true }
+            }
+          }
+          if (-not $registeredRuntime) { throw 'Exact Swift6.4.4 runtime missing from installer-updated PATH registry' }
+          function PEMachine([string]$path) {
+            $fs=[IO.File]::OpenRead($path)
+            try {
+              $reader=[IO.BinaryReader]::new($fs)
+              if ($reader.ReadUInt16() -ne 0x5a4d) { throw "Invalid DOS signature: $path" }
+              $fs.Position=0x3c
+              $off=$reader.ReadUInt32()
+              $fs.Position=$off
+              if ($reader.ReadUInt32() -ne 0x4550) { throw "Invalid PE signature: $path" }
+              return $reader.ReadUInt16()
+            } finally { $fs.Dispose() }
+          }
+          $swift=Join-Path $bin 'swift.exe'
+          $core=Join-Path $runtime 'swiftCore.dll'
+          $foundation=if (Test-Path -LiteralPath (Join-Path $runtime 'Foundation.dll') -PathType Leaf) { Join-Path $runtime 'Foundation.dll' } else { Join-Path $runtime 'FoundationEssentials.dll' }
+          foreach ($file in @($swift,$core,$foundation)) { if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (PEMachine $file) -ne 0xaa64) { throw "Expected actual ARM64 PE image: $file" } }
+          # Runtime first for DLL lookup; compiler bin next, no ambiguous earlier installed Swift.
+          $env:Path="$runtime;$bin;"+$env:Path
+          $env:SDKROOT=$sdk
+          $firstCore=@(where.exe swiftCore.dll)
+          if ($LASTEXITCODE -ne 0 -or $firstCore.Count -lt 1 -or (Resolve-Path -LiteralPath $firstCore[0]).Path -ne $core) { throw 'Incorrect Swift runtime DLL resolution from PATH' }
+          $firstSwift=(Get-Command swift -CommandType Application).Source
+          if ($firstSwift -ne $swift) { throw 'Incorrect Swift executable resolution from PATH' }
+          $record['runtimeBin']=$runtime
+          $record['compilerBin']=$bin
+          $record['sdkRoot']=$sdk
+          $record['runtimeCorePEMachine']=(PEMachine $core)
+          $v=(& $swift --version) -join ' '
+          $record['actualSwiftVersion']=$v
+          if ($v -notmatch 'Swift version 6[.]4[.]4\b' -or $v -notmatch 'aarch64-[a-z]+-windows-msvc') { throw "Incorrect native Swift version $v" }
+          Write-Host $v
+          # Tiny native compile/link/execute validates installed ARM64 runtime, not the app.
+          $smokeDir=Join-Path $env:RUNNER_TEMP 'swift644-foundation-smoke'
+          New-Item -ItemType Directory -Path $smokeDir | Out-Null
+          $smokeSource=Join-Path $smokeDir 'main.swift'
+          $smokeExe=Join-Path $smokeDir 'foundation-smoke.exe'
+          @'
+        import Foundation
+        #if os(Windows) && arch(arm64)
+        precondition(Data([1, 2, 3]).base64EncodedString() == "AQID")
+        print("SWIFT644_NATIVE_ARM64_FOUNDATION_OK")
+        #else
+        #error("Expected actual Windows ARM64 compiler target")
+        #endif
+        '@ | Set-Content -LiteralPath $smokeSource -Encoding utf8
+          & (Join-Path $bin 'swiftc.exe') $smokeSource -o $smokeExe
+          if ($LASTEXITCODE -ne 0 -or (PEMachine $smokeExe) -ne 0xaa64) { throw 'Swift6.4.4 native Foundation smoke compile/PE failed' }
+          $smoke=(& $smokeExe) -join ' '
+          $record['foundationSmokeOutput']=$smoke
+          $record['foundationSmokePEMachine']=(PEMachine $smokeExe)
+          if ($LASTEXITCODE -ne 0 -or $smoke -cne 'SWIFT644_NATIVE_ARM64_FOUNDATION_OK') { throw 'Swift6.4.4 ARM64 native Foundation smoke execution failed' }
+          Write-Host $smoke
+          # GITHUB_PATH prepends entries. Write compiler then runtime so runtime ends first.
+          $bin >> $env:GITHUB_PATH
+          $runtime >> $env:GITHUB_PATH
+          "SDKROOT=$sdk" >> $env:GITHUB_ENV
+        } finally {
+          ConvertTo-Json -InputObject $record -Depth 4 | Set-Content -LiteralPath $proof
+        }
+    - name: Run actual pristine Windows FileContentKind metadata witness
+      run: |
+        $ErrorActionPreference='Stop'
+        $PSNativeCommandUseErrorActionPreference=$true
+        $base='72f0840b3d2d59da26e7d672fc3c099aaf5e9d31'
+        $work=Join-Path $env:RUNNER_TEMP 'gallery2275-probe'
+        $evidence=Join-Path $env:RUNNER_TEMP 'gallery2275-evidence'
+        New-Item -ItemType Directory -Path $work,$evidence | Out-Null
+        $src=Join-Path $work 'source'
+        git init $src
+        git -C $src config core.autocrlf false
+        git -C $src remote add origin https://github.com/TelegramMessenger/telegram-macos.git
+        git -C $src sparse-checkout init --cone
+        git -C $src sparse-checkout set packages/GalleryUI
+        git -C $src fetch --no-tags --filter=blob:none --depth=1 origin $base
+        git -C $src checkout --detach $base
+        if ((git -C $src rev-parse HEAD) -cne $base) { throw 'Wrong frozen source' }
+        $guards=@{
+         'packages/GalleryUI/Package.swift'='86b190e79b281bb9f9aba40c8423aa94d3a96d02'
+         'packages/GalleryUI/Sources/FilePreviewRules/FileContentKind.swift'='87db2e8d1e2203c849024999d8600e7291f58c13'
+         'packages/GalleryUI/Tests/FilePreviewRulesTests/FileContentKindTests.swift'='8674e0f21bdbf7d0b52471ea28a6ff4885a1f013'
+        }
+        foreach($p in $guards.Keys) {
+          $actual=git -C $src hash-object $p
+          if ($actual -cne $guards[$p]) { throw "Source mismatch $p" }
+        }
+        if (git -C $src status --porcelain --untracked-files=all) { throw 'Pristine checkout not clean' }
+        $main=Join-Path $work 'main.swift'
+        [IO.File]::WriteAllBytes($main,[Convert]::FromBase64String('aW1wb3J0IEZvdW5kYXRpb24KI2lmICFvcyhXaW5kb3dzKSB8fCAhYXJjaChhcm02NCkKI2Vycm9yKCJFeHBlY3RlZCBXaW5kb3dzIEFSTTY0IikKI2VuZGlmCmxldCByb290ID0gRmlsZU1hbmFnZXIuZGVmYXVsdC50ZW1wb3JhcnlEaXJlY3RvcnkuYXBwZW5kaW5nUGF0aENvbXBvbmVudChVVUlEKCkudXVpZFN0cmluZykKdHJ5IEZpbGVNYW5hZ2VyLmRlZmF1bHQuY3JlYXRlRGlyZWN0b3J5KGF0OiByb290LCB3aXRoSW50ZXJtZWRpYXRlRGlyZWN0b3JpZXM6IHRydWUpCmRlZmVyIHsgdHJ5PyBGaWxlTWFuYWdlci5kZWZhdWx0LnJlbW92ZUl0ZW0oYXQ6IHJvb3QpIH0KbGV0IGYgPSByb290LmFwcGVuZGluZ1BhdGhDb21wb25lbnQoInNjYW4ucGRmIikKdHJ5IERhdGEoIiVQREYtMS43Ii51dGY4KS53cml0ZSh0bzogZikKbGV0IHJlcGVhdGVkID0gU3RyaW5nKGRlY29kaW5nOiBbOTcsIDkyLCA5MiwgMTk1LCAxNjldLCBhczogVVRGOC5zZWxmKQpsZXQgc2luZ2xlID0gU3RyaW5nKGRlY29kaW5nOiBbOTcsIDkyLCAxOTUsIDE2OV0sIGFzOiBVVEY4LnNlbGYpCmxldCBjYXNlczogW1N0cmluZzogKFN0cmluZywgU3RyaW5nKV0gPSBbCiAgICAiZm9yd2FyZCI6ICgiYS8vw6kiLCAibmlsIiksCiAgICAic2luZ2xlIjogKHNpbmdsZSwgIm5pbCIpLAogICAgImJhY2tzbGFzaC1ub2V4dCI6IChyZXBlYXRlZCwgIm5pbCIpLAogICAgImJhY2tzbGFzaC1wZGYiOiAocmVwZWF0ZWQgKyAiLlBERiIsICJuaWwiKSwKICAgICJiYWNrc2xhc2gtd3JvbmciOiAocmVwZWF0ZWQgKyAiLmpwZyIsICJwZGYiKSwKICAgICJkaXJlY3RvcnktZG90cyI6ICgiYS5qcGciICsgU3RyaW5nKGRlY29kaW5nOiBbOTIsIDkyLCAxOTUsIDE2OV0sIGFzOiBVVEY4LnNlbGYpLCAibmlsIiksCiAgICAidW5jLWRpc3BsYXkiOiAoIyJcXHNlcnZlclxzaGFyZVxcw6kuUERGIiMsICJuaWwiKSwKICAgICJjb21iaW5pbmciOiAoU3RyaW5nKGRlY29kaW5nOiBbOTcsIDkyLCA5MiwgMjA0LCAxMjldLCBhczogVVRGOC5zZWxmKSArICIuUERGIiwgIm5pbCIpCl0KbGV0IGlkID0gQ29tbWFuZExpbmUuYXJndW1lbnRzWzFdLCBwYWlyID0gY2FzZXNbaWRdIQpGaWxlSGFuZGxlLnN0YW5kYXJkT3V0cHV0LndyaXRlKERhdGEoKCJCRUdJTiBcKGlkKSBmaWxlbmFtZVV0Zjg9XChBcnJheShwYWlyLjAudXRmOCkpXG4iKS51dGY4KSkKbGV0IGFjdHVhbCA9IGZpbGVDb250ZW50TWlzbWF0Y2gocGF0aDogZi5wYXRoLCBmaWxlTmFtZTogcGFpci4wLCBhbGxvd3NFeHRlbnNpb246IHsgXyBpbiBmYWxzZSB9KS5tYXAgeyBTdHJpbmcoZGVzY3JpYmluZzokMCkgfSA/PyAibmlsIgpGaWxlSGFuZGxlLnN0YW5kYXJkT3V0cHV0LndyaXRlKERhdGEoKCJFTkQgXChpZCkgYWN0dWFsPVwoYWN0dWFsKSBleHBlY3RlZD1cKHBhaXIuMSlcbiIpLnV0ZjgpKQppZiBhY3R1YWwgIT0gcGFpci4xIHsgZmF0YWxFcnJvcigiV0lUTkVTU19NSVNNQVRDSCIpIH0K'))
+        $exe=Join-Path $work 'witness-A.exe'
+        swiftc -Onone (Join-Path $src 'packages/GalleryUI/Sources/FilePreviewRules/FileContentKind.swift') $main -o $exe
+        if ($LASTEXITCODE -ne 0) { throw 'Pristine witness build failed' }
+        $stream=[IO.File]::OpenRead($exe)
+        try { $reader=[IO.BinaryReader]::new($stream); if($reader.ReadUInt16() -ne 0x5a4d){throw 'Missing MZ'}; $stream.Position=0x3c; $off=$reader.ReadUInt32(); $stream.Position=$off; if($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0xaa64){throw 'Not native ARM64 PE'} } finally {$stream.Dispose()}
+        $results=@()
+        foreach ($id in @('forward','single','backslash-noext','backslash-pdf','backslash-wrong','directory-dots','unc-display','combining')) {
+            $psi=[Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName=$exe
+            $psi.ArgumentList.Add($id)
+            $psi.UseShellExecute=$false
+            $psi.RedirectStandardOutput=$true
+            $psi.RedirectStandardError=$true
+            $p=[Diagnostics.Process]::Start($psi)
+            $o=$p.StandardOutput.ReadToEndAsync()
+            $e=$p.StandardError.ReadToEndAsync()
+            $timedOut=-not $p.WaitForExit(15000)
+            if($timedOut){$p.Kill($true); $p.WaitForExit()}
+            $stdout=$o.GetAwaiter().GetResult()
+            $stderr=$e.GetAwaiter().GetResult()
+            $exit=$p.ExitCode
+            $p.Dispose()
+            $stdout|Set-Content -LiteralPath (Join-Path $evidence "$id.stdout.txt") -Encoding utf8 -NoNewline
+            $stderr|Set-Content -LiteralPath (Join-Path $evidence "$id.stderr.txt") -Encoding utf8 -NoNewline
+            $results += [ordered]@{case=$id;exit=$exit;timeout=$timedOut;begin=($stdout -match "BEGIN $id ");end=($stdout -match "END $id ");fatalIndex=($stderr -match '(?i)(fatal error:.*(index|range|subscript)|String index is out of bounds|String index out of bounds)');witnessMismatch=($stderr -match 'WITNESS_MISMATCH');stdout=$stdout}
+            Write-Host "case=$id exit=$exit timeout=$timedOut BEGIN=$($results[-1].begin) END=$($results[-1].end) fatalIndex=$($results[-1].fatalIndex)"
+        }
+        if (git -C $src status --porcelain --untracked-files=all) { throw 'Pristine checkout modified' }
+        $r=$results | ConvertTo-Json -Depth 5
+        $r | Set-Content -LiteralPath (Join-Path $evidence 'result.json') -Encoding utf8
+        Copy-Item -LiteralPath $main -Destination $evidence
+        Get-FileHash -LiteralPath $exe -Algorithm SHA256 | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'witness-sha.json')
+        $controls=@($results|Where-Object {$_.case -in @('forward','single')})
+        if($controls.Count -ne 2 -or @($controls|Where-Object {$_.exit -ne 0 -or $_.timeout -or -not $_.end -or $_.stdout -notmatch 'actual=nil expected=nil'}).Count -ne 0){throw 'Basic controls failed; no reproduced defect claim'}
+        $bad=@($results|Where-Object {$_.case -eq 'backslash-noext'})[0]
+        if($bad.exit -ne 0 -and -not $bad.timeout -and $bad.begin -and -not $bad.end -and $bad.fatalIndex -and -not $bad.witnessMismatch -and $bad.stdout.Contains('[97, 92, 92, 195, 169]')){
+            Write-Host 'ACTUAL_NATIVE_FATAL_INDEX_REPRODUCED'
+        } else {
+            Write-Host 'NO_STRICT_CRASH_WITNESS; inspect raw results, do not claim'
+        }
+    - name: Retain all original results
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: gallery2275-native-pristine-evidence
+        path: |-
+          ${{ runner.temp }}/gallery2275-evidence/
+          ${{ runner.temp }}/swift644-toolchain-proof.json
+        retention-days: 7
+        if-no-files-found: warn
