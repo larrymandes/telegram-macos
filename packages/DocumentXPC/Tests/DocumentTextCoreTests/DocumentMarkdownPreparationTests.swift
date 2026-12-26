@@ -222,4 +222,43 @@ extension DocumentMarkdownPreparationTests {
         let literal = "~~~\n" + quotes + "x\n~~~"
         XCTAssertEqual(markdownPreparedSource(data: Data(literal.utf8))?.text, literal)
     }
+
+    func testFormulaPlaceholderSequenceAndCountLimit() throws {
+        let inline = #"\(a\)"#
+        let prefix = Array(repeating: inline, count: 197).joined(separator: " ")
+        let rejected = #"\(   \)"#
+        let block = #"$$ \(b\) $$"#
+        let unicode = #"\(é🙂\)"#
+        let source = ["TGMDMATH0TGMD", prefix, rejected, block, unicode, inline, inline].joined(separator: "\n")
+        let prepared = try XCTUnwrap(markdownPreparedSource(data: Data(source.utf8)))
+        let keys = (0..<200).map { "TGMDMATH\($0)TGMD" }
+        let expected = ["TGMDMATH0TGMD", keys.prefix(197).joined(separator: " "), rejected, keys[197], keys[198], keys[199], inline]
+        XCTAssertEqual(prepared.text, expected.joined(separator: "\n"))
+        XCTAssertEqual(prepared.formulasByPlaceholder.count, 200)
+        XCTAssertTrue(keys.prefix(197).allSatisfy { prepared.formulasByPlaceholder[$0]?.latex == "a" })
+        let descriptor = try XCTUnwrap(prepared.formulasByPlaceholder[keys[197]])
+        XCTAssertTrue(descriptor.mode == .block)
+        XCTAssertEqual(descriptor.latex, #"\(b\)"#)
+        XCTAssertEqual(prepared.formulasByPlaceholder[keys[198]]?.latex, "é🙂")
+        XCTAssertEqual(prepared.formulasByPlaceholder[keys[199]]?.latex, "a")
+    }
+
+    func testFormulaSourceBudgetCountsUTF16AcrossModes() throws {
+        let bodies = Array(repeating: String(repeating: "🙂", count: 2048), count: 4) + [String(repeating: "é", count: 3357) + "🙂"]
+        let blocks = bodies.map { "$$ \($0) $$" }
+        let overInline = "\\(" + String(repeating: "🙂", count: 128) + "é\\)"
+        let overBlock = "$$ " + String(repeating: "é", count: 256) + "🙂 $$"
+        let exact = String(repeating: "🙂", count: 128)
+        let rejectPair = #"\(🙂\)"#
+        let tail = [overInline, overBlock, "\\(\(exact)\\)", rejectPair, #"\(é\)"#, "$$ q $$"]
+        let source = (blocks + tail).joined(separator: "\n")
+        let prepared = try XCTUnwrap(markdownPreparedSource(data: Data(source.utf8)))
+        let keys = (0..<7).map { "TGMDMATH\($0)TGMD" }
+        let expected = Array(keys.prefix(5)) + [overInline, overBlock, keys[5], rejectPair, keys[6], "$$ q $$"]
+        XCTAssertEqual(prepared.text, expected.joined(separator: "\n"))
+        XCTAssertEqual(prepared.formulasByPlaceholder.count, 7)
+        XCTAssertEqual(prepared.formulasByPlaceholder.values.reduce(0) { $0 + $1.latex.utf16.count }, 20_000)
+        XCTAssertEqual(prepared.formulasByPlaceholder[keys[5]]?.latex, exact)
+        XCTAssertEqual(prepared.formulasByPlaceholder[keys[6]]?.latex, "é")
+    }
 }

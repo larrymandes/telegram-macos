@@ -209,10 +209,7 @@ private func markdownPreparedSource(text: String, limits: MarkdownSafetyLimits, 
     let lines = markdownLinesPreservingEndings(text)
     var blockFormulas = DocumentMarkdownBlockFormulas(lines, isFenced: isFenced)
 
-    var formulasByPlaceholder: [String: MarkdownFormulaDescriptor] = [:]
-    var acceptedFormulaCount = 0
-    var totalFormulaCharacters = 0
-    var nextPlaceholderIndex = 0
+    var registry = MarkdownFormulaRegistry(limits: limits)
     var result = ""
     result.reserveCapacity(text.utf8.count)
 
@@ -226,33 +223,21 @@ private func markdownPreparedSource(text: String, limits: MarkdownSafetyLimits, 
             continue
         }
 
-        if let replacement = markdownBlockFormulaReplacement(
+        if let replacement = registry.blockReplacement(
             in: &blockFormulas,
-            startLineIndex: lineIndex,
-            limits: limits,
-            acceptedFormulaCount: &acceptedFormulaCount,
-            totalFormulaCharacters: &totalFormulaCharacters,
-            nextPlaceholderIndex: &nextPlaceholderIndex
+            at: lineIndex
         ) {
             result.append(contentsOf: replacement.replacement)
-            formulasByPlaceholder[replacement.descriptor.placeholder] = replacement.descriptor
-            lineIndex = replacement.nextLineIndex
+            lineIndex = replacement.nextLine
             continue
         }
 
-        let processedLine = markdownReplacingInlineFormulas(
-            in: line,
-            limits: limits,
-            acceptedFormulaCount: &acceptedFormulaCount,
-            totalFormulaCharacters: &totalFormulaCharacters,
-            nextPlaceholderIndex: &nextPlaceholderIndex,
-            formulasByPlaceholder: &formulasByPlaceholder
-        )
+        let processedLine = registry.replacingInlineFormulas(in: line)
         result.append(contentsOf: processedLine)
         lineIndex += 1
     }
 
-    return MarkdownPreparedSource(text: result, formulasByPlaceholder: formulasByPlaceholder)
+    return MarkdownPreparedSource(text: result, formulasByPlaceholder: registry.formulasByPlaceholder)
 }
 
 private func markdownLinesPreservingEndings(_ text: String) -> [String] {
@@ -286,90 +271,62 @@ private func markdownLinesPreservingEndings(_ text: String) -> [String] {
     return result
 }
 
-private func markdownFormulaPlaceholder(_ index: Int) -> String {
-    return "TGMDMATH\(index)TGMD"
-}
+private struct MarkdownFormulaRegistry {
+    private let limits: MarkdownSafetyLimits
+    private(set) var formulasByPlaceholder: [String: MarkdownFormulaDescriptor] = [:]
+    private var totalFormulaCharacters = 0
 
-private func markdownAcceptedFormulaDescriptor(
-    latex: String,
-    mode: MarkdownFormulaMode,
-    limits: MarkdownSafetyLimits,
-    acceptedFormulaCount: inout Int,
-    totalFormulaCharacters: inout Int,
-    nextPlaceholderIndex: inout Int
-) -> MarkdownFormulaDescriptor? {
-    let normalizedLatex = mode == .inline ? latex : latex.trimmingCharacters(in: .whitespacesAndNewlines)
-
-    guard !normalizedLatex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-        return nil
+    init(limits: MarkdownSafetyLimits) {
+        self.limits = limits
     }
 
-    let latexLength = (normalizedLatex as NSString).length
-    let maxLength = mode == .inline ? limits.maxInlineFormulaLength : limits.maxBlockFormulaLength
-    guard latexLength <= maxLength else {
-        return nil
-    }
-    guard acceptedFormulaCount < limits.maxFormulas else {
-        return nil
-    }
-    guard totalFormulaCharacters + latexLength <= limits.maxFormulaSourceCharacters else {
-        return nil
-    }
+    private mutating func accept(
+        _ latex: String,
+        mode: MarkdownFormulaMode
+    ) -> String? {
+        let normalizedLatex = mode == .inline ? latex : latex.trimmingCharacters(in: .whitespacesAndNewlines)
 
-    let placeholder = markdownFormulaPlaceholder(nextPlaceholderIndex)
-    nextPlaceholderIndex += 1
-    acceptedFormulaCount += 1
-    totalFormulaCharacters += latexLength
-    return MarkdownFormulaDescriptor(placeholder: placeholder, latex: normalizedLatex, mode: mode)
-}
-
-private func markdownBlockFormulaReplacement(
-    in formulas: inout DocumentMarkdownBlockFormulas<[String]>,
-    startLineIndex: Int,
-    limits: MarkdownSafetyLimits,
-    acceptedFormulaCount: inout Int,
-    totalFormulaCharacters: inout Int,
-    nextPlaceholderIndex: inout Int
-) -> (replacement: String, nextLineIndex: Int, descriptor: MarkdownFormulaDescriptor)? {
-    guard acceptedFormulaCount < limits.maxFormulas,
-          let formula = formulas.match(at: startLineIndex, maximumLength: min(limits.maxBlockFormulaLength, limits.maxFormulaSourceCharacters - totalFormulaCharacters)),
-          let descriptor = markdownAcceptedFormulaDescriptor(
-              latex: formula.latex,
-              mode: .block,
-              limits: limits,
-              acceptedFormulaCount: &acceptedFormulaCount,
-              totalFormulaCharacters: &totalFormulaCharacters,
-              nextPlaceholderIndex: &nextPlaceholderIndex
-          ) else {
-        return nil
-    }
-    return (formula.indentation + descriptor.placeholder + formula.ending, formula.nextLine, descriptor)
-}
-
-private func markdownReplacingInlineFormulas(
-    in line: String,
-    limits: MarkdownSafetyLimits,
-    acceptedFormulaCount: inout Int,
-    totalFormulaCharacters: inout Int,
-    nextPlaceholderIndex: inout Int,
-    formulasByPlaceholder: inout [String: MarkdownFormulaDescriptor]
-) -> String {
-    let (content, ending) = DocumentMarkdownScanner.content(of: line)
-    guard !content.isEmpty else {
-        return line
-    }
-    return DocumentMarkdownScanner.replacingFormulas(in: content, maximumLength: limits.maxInlineFormulaLength) { latex in
-        let descriptor = markdownAcceptedFormulaDescriptor(
-            latex: latex,
-            mode: .inline,
-            limits: limits,
-            acceptedFormulaCount: &acceptedFormulaCount,
-            totalFormulaCharacters: &totalFormulaCharacters,
-            nextPlaceholderIndex: &nextPlaceholderIndex
-        )
-        if let descriptor {
-            formulasByPlaceholder[descriptor.placeholder] = descriptor
+        guard !normalizedLatex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
         }
-        return descriptor?.placeholder
-    } + ending
+
+        let latexLength = (normalizedLatex as NSString).length
+        let maxLength = mode == .inline ? limits.maxInlineFormulaLength : limits.maxBlockFormulaLength
+        guard latexLength <= maxLength else {
+            return nil
+        }
+        guard formulasByPlaceholder.count < limits.maxFormulas else {
+            return nil
+        }
+        guard totalFormulaCharacters + latexLength <= limits.maxFormulaSourceCharacters else {
+            return nil
+        }
+
+        let placeholder = "TGMDMATH\(formulasByPlaceholder.count)TGMD"
+        totalFormulaCharacters += latexLength
+        formulasByPlaceholder[placeholder] = MarkdownFormulaDescriptor(placeholder: placeholder, latex: normalizedLatex, mode: mode)
+        return placeholder
+    }
+
+    mutating func blockReplacement(
+        in formulas: inout DocumentMarkdownBlockFormulas<[String]>,
+        at index: Int
+    ) -> (replacement: String, nextLine: Int)? {
+        guard formulasByPlaceholder.count < limits.maxFormulas,
+              let formula = formulas.match(at: index, maximumLength: min(limits.maxBlockFormulaLength, limits.maxFormulaSourceCharacters - totalFormulaCharacters)),
+              let key = accept(formula.latex, mode: .block) else {
+            return nil
+        }
+        return (formula.indentation + key + formula.ending, formula.nextLine)
+    }
+
+    mutating func replacingInlineFormulas(in line: String) -> String {
+        let (content, ending) = DocumentMarkdownScanner.content(of: line)
+        guard !content.isEmpty else {
+            return line
+        }
+        return DocumentMarkdownScanner.replacingFormulas(in: content, maximumLength: limits.maxInlineFormulaLength) { latex in
+            accept(latex, mode: .inline)
+        } + ending
+    }
 }
