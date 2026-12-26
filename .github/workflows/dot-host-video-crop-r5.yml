@@ -1,0 +1,463 @@
+name: Native TelegramHost offline video-crop route R5
+on:
+  push:
+    branches: [dot-host-baseline-linux-r2]
+    paths: ['.github/workflows/dot-host-video-crop-r5.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dot-host-baseline-linux
+  cancel-in-progress: false
+jobs:
+  crop_route:
+    if: github.repository == 'larrymandes/telegram-macos' && github.ref == 'refs/heads/dot-host-baseline-linux-r2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      CACHE_KEY: host-linux-debug-swift644-2324f1142364aa9f1b33fb95eb5e62ffdf470545-3a3404d17fe4edf706da18a01c4537fdc6296fa9-d97259c9d03100d284a1a1fe1da3428795872cfc-3b4a30e2757e51a244804d46bc9820e19ef19e1e53a44c87fb2bdf2eac401672-19dc328a40bbd9e040c56975057061ecf40f26ba45474d8a3c068326c7b813ea
+      ARCHIVE_SHA: 19dc328a40bbd9e040c56975057061ecf40f26ba45474d8a3c068326c7b813ea
+      ARCHIVE_BYTES: '348298780'
+      BIN_SHA: 0a7e3f05fa44bd49d3ffab82f7fdacc0d1dc8fa0d25aebbaa6e7c007e6dce3c0
+      LAUNCHER_SHA: b8db9903f67241c74d16572fb5f4dffea79317578dc1fba57daa7d1106d1c58a
+      WEBKIT_SHA: 5817169e2a35f53da505f8289c33ccb41b3b9c09a4c8cc42f14b3b9c2c8296d3
+      APP_REF: 2324f1142364aa9f1b33fb95eb5e62ffdf470545
+      LOOM_REF: 3a3404d17fe4edf706da18a01c4537fdc6296fa9
+      IOS_PUBLIC_REF: d97259c9d03100d284a1a1fe1da3428795872cfc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare proof and identify exact own R2 cache
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r5-proof"
+          {
+            echo "Own source-built R2 Debug package from run 51979742168; no source checkout, build or cache save"
+            echo "App: $APP_REF"; echo "Loom: $LOOM_REF"; echo "Public iOS substitute: $IOS_PUBLIC_REF"
+            echo "Swift: 6.4.4 (verified in producer run)"
+            echo "Exact cache: $CACHE_KEY"
+            uname -a; cat /etc/os-release
+            printf 'Runner image: %s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          } | tee "$RUNNER_TEMP/r5-proof/provenance.txt"
+          test "$(uname -m)" = x86_64
+          . /etc/os-release
+          test "$ID" = ubuntu && test "$VERSION_ID" = 24.04
+      - name: Restore existing exact package (never build or save)
+        id: restored
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/Telegram-linux-x86_64.tar.gz
+          key: ${{ env.CACHE_KEY }}
+          fail-on-cache-miss: true
+      - name: Runtime tools only
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3 xvfb xauth openbox imagemagick xdotool x11-utils mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji tesseract-ocr tesseract-ocr-eng python3-pil zenity ffmpeg dbus-x11 libasound2t64 libpulse0 libpipewire-0.3-0t64 bubblewrap xdg-dbus-proxy libwebkit2gtk-4.1-0
+          dpkg-query -W -f='${Package} ${Version}\n' | sort > "$RUNNER_TEMP/r5-proof/packages.txt"
+          df -h; free -h
+      - name: Verify archive and relocated package identity
+        env:
+          CACHE_HIT: ${{ steps.restored.outputs.cache-hit }}
+          MATCHED_KEY: ${{ steps.restored.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          test "$CACHE_HIT" = true
+          test "$MATCHED_KEY" = "$CACHE_KEY"
+          cd "$RUNNER_TEMP/r5-proof"
+          archive="$RUNNER_TEMP/Telegram-linux-x86_64.tar.gz"
+          test -f "$archive" && test ! -L "$archive"
+          test "$(stat -c%s "$archive")" = "$ARCHIVE_BYTES"
+          printf '%s  %s\n' "$ARCHIVE_SHA" "$archive" | sha256sum -c -
+          sha256sum "$archive" > package.sha256
+          stat -c%s "$archive" > package-bytes.txt
+          python3 - "$archive" <<'PY'
+          import sys, tarfile
+          from pathlib import PurePosixPath
+          with tarfile.open(sys.argv[1]) as t:
+              seen = set()
+              for m in t.getmembers():
+                  p = PurePosixPath(m.name)
+                  assert p.parts and p.parts[0] == 'Telegram-linux-x86_64', m.name
+                  assert not p.is_absolute() and '..' not in p.parts, m.name
+                  assert m.isfile() or m.isdir(), m.name
+                  assert not m.issym() and not m.islnk() and not (m.mode & 0o6000), m.name
+                  assert str(p) not in seen, m.name
+                  seen.add(str(p))
+              assert seen
+          PY
+          mkdir "$RUNNER_TEMP/r5-package"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/r5-package" --no-same-owner --no-same-permissions
+          pack="$RUNNER_TEMP/r5-package/Telegram-linux-x86_64"
+          test -z "$(find "$pack" -type l -print -quit)"
+          test -x "$pack/Telegram" && test -x "$pack/Telegram.bin" && test -x "$pack/loom-webkit"
+          (
+            cd "$pack"
+            printf '%s  %s\n' "$LAUNCHER_SHA" Telegram "$BIN_SHA" Telegram.bin "$WEBKIT_SHA" loom-webkit | sha256sum -c -
+            sha256sum Telegram Telegram.bin loom-webkit
+          ) | tee packaged-binaries.sha256
+          env -u LD_LIBRARY_PATH ldd "$pack/Telegram.bin" | tee relocated-ldd.txt
+          env -u LD_LIBRARY_PATH ldd "$pack/loom-webkit" | tee relocated-webkit-ldd.txt
+          if grep -q 'not found' relocated*-ldd.txt; then exit 1; fi
+          for name in libswiftCore.so libloom_gpui.so libcall_engine.so; do
+            grep -F "$name => $pack/lib/$name " relocated-ldd.txt
+          done
+          printf 'TG_LAUNCHER=%s\nTG_EXE=%s\n' "$pack/Telegram" "$(realpath "$pack/Telegram.bin")" >> "$GITHUB_ENV"
+      - name: Stock offline native attachment and crop route only
+        run: |
+          set -Eeuo pipefail
+          proof="$RUNNER_TEMP/r5-proof"; raw="$RUNNER_TEMP/r5-unverified"
+          mkdir "$raw" "$raw"/{cal-root,live-root,fixtures,sample}
+          for profile in cal live; do mkdir -p "$raw/$profile-home"; mkdir -m700 "$raw/$profile-home/runtime"; done
+          chmod 700 "$raw"
+          echo 'Route only. No product change, bug verdict, Send, trim, outer Done, or cache save. Intermediate screens never uploaded. TG_OFFLINE_SEED_ONLINE=1 simulates online status in the offline sample; not server verification.' > "$proof/result.txt"
+          phase=fixture
+          trap 'echo "HOLD phase=$phase (see safe driver milestones)" >> "$proof/result.txt"' ERR
+          clip="$raw/fixtures/qa-r5-strip.mp4"
+          ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i 'color=c=magenta:s=3840x128:r=15:d=3' -vf 'drawbox=x=1920:y=0:w=1920:h=128:color=cyan:t=fill' -c:v libx264 -threads 1 -an -pix_fmt yuv420p -movflags +faststart "$clip"
+          ffprobe -v error -count_frames -show_entries stream=index,codec_type,codec_name,width,height,r_frame_rate,nb_read_frames:format=duration -of json "$clip" > "$proof/fixture.json"
+          /usr/bin/python3 - "$proof/fixture.json" <<'PY'
+          import json, sys
+          d=json.load(open(sys.argv[1])); s=d["streams"]
+          assert len(s)==1 and s[0]==dict(index=0,codec_type="video",codec_name="h264",width=3840,height=128,r_frame_rate="15/1",nb_read_frames="45"), d
+          assert abs(float(d["format"]["duration"])-3.0)<0.002
+          PY
+          sha256sum "$clip" > "$proof/fixture.sha256"
+          test -z "$(ls -A "$raw/sample")"
+          profile_run() {
+            local home="$raw/$1-home"; shift
+            env -i PATH=/usr/bin:/bin HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_CACHE_HOME="$home/cache" XDG_DATA_HOME="$home/data" XDG_RUNTIME_DIR="$home/runtime" LANG=C.UTF-8 LC_ALL=C.UTF-8 XDG_SESSION_TYPE=x11 GPUI_RENDERER=cpu TG_OFFLINE_SEED_MESSAGES=1 TG_OFFLINE_SEED_ONLINE=1 \
+              timeout --kill-after=5s "$1" dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' "${@:2}"
+          }
+          phase=calibration
+          profile_run cal 95s "$TG_LAUNCHER" --root "$raw/cal-root" --sample "$raw/sample" --open chat.screen --peer 7770002 --day --size 1200x800 --wait 8 --wait 4 --shot "$raw/cal.png" --tree "$raw/cal.json" >"$raw/cal.log" 2>&1
+          grep -Fq 'OfflineAccountSeed: switched to the offline account' "$raw/cal.log"
+          test -s "$raw/cal.png" && test -s "$raw/cal.json"
+          test -z "$(ls -A "$raw/sample")"
+          cat > "$raw/drive.py" <<'PY'
+          import csv, hashlib, io, json, os, re, subprocess as sp, sys, time
+          from pathlib import Path
+          from collections import defaultdict
+          from statistics import median
+          from PIL import Image, ImageChops, ImageStat
+          raw,proof,launcher,exe=map(Path,sys.argv[1:5]); bin_sha=sys.argv[5]
+          phase='startup'; wid=None; app=None; wm=None
+          class Hold(Exception): pass
+          def require(ok, m):
+              if not ok: raise Hold(m)
+          def cmd(*a,timeout=6):
+              return sp.check_output([str(v) for v in a],timeout=timeout,stderr=sp.DEVNULL).decode().strip()
+          def mark(p):
+              global phase
+              phase=p; print('phase='+p, flush=True)
+          def xd(*a): return cmd('xdotool',*a)
+          def pid(w): return int(xd('getwindowpid',w))
+          def active(): return xd('getactivewindow')
+          def winlist(p): return xd('search','--all','--onlyvisible','--pid',p,'--name','^Telegram').splitlines()
+          def own():
+              require(app.poll() is None and Path(f'/proc/{app.pid}/exe').resolve()==exe,'application identity changed')
+              require(pid(wid)==app.pid and active()==wid,'native Telegram client not active')
+          def geom():
+              s=cmd('xwininfo','-id',wid)
+              nums=[re.search(p+r'\s*(-?\d+)',s) for p in (r'Absolute upper-left X:',r'Absolute upper-left Y:',r'Width:',r'Height:')]
+              require(all(nums) and 'IsViewable' in s,'client geometry')
+              x,y,w,h=[int(v[1]) for v in nums];require((w,h)==(1200,800),'unexpected client dimensions');return x,y
+          def screen():
+              own(); x,y=geom()
+              # Capture composited root at measured client bounds: child popups and native overlays included.
+              b=sp.check_output(['import','-window','root','-crop',f'1200x800+{x}+{y}','+repage','png:-'],timeout=5,stderr=sp.DEVNULL)
+              im=Image.open(io.BytesIO(b)).convert('RGB');require(im.size==(1200,800),'root crop mismatch');return im
+          def move(x,y,button=None):
+              own(); require(0<x<1200 and 0<y<800,'pointer outside app')
+              xd('mousemove','--window',wid,round(x),round(y))
+              if button: own();xd('click',button)
+          def key(k):
+              own();xd('key','--clearmodifiers',k)
+          def words(im,roi):
+              x,y,X,Y=roi; scale=3
+              tile=im.crop(roi).resize(((X-x)*scale,(Y-y)*scale)); b=io.BytesIO();tile.save(b,'PNG')
+              tsv=sp.check_output(['tesseract','stdin','stdout','--psm','11','tsv'],input=b.getvalue(),stderr=sp.DEVNULL,timeout=5)
+              rows=defaultdict(list)
+              for r in csv.DictReader(tsv.decode().splitlines(),delimiter='\t'):
+                  if r['level']=='5' and r['text'].strip():
+                      box=[x+int(r['left'])/scale,y+int(r['top'])/scale,x+(int(r['left'])+int(r['width']))/scale,y+(int(r['top'])+int(r['height']))/scale]
+                      rows[tuple(r[a] for a in ('block_num','par_num','line_num'))].append((r['text'].strip().lower(),box))
+              return rows
+          def phrase(rows,target):
+              want=target.lower().split(); hit=[]
+              for line in rows.values():
+                  norm=[re.sub(r'^[^a-z0-9]+|[^a-z0-9]+$','',v[0]) for v in line]
+                  for i in range(len(line)-len(want)+1):
+                      if norm[i:i+len(want)]==want:
+                          a=line[i][1];b=line[i+len(want)-1][1];hit.append(((a[0]+b[2])/2,(a[1]+b[3])/2))
+              return hit
+          def alice(im):
+              return any(len(phrase(words(im,roi),'Alice Cooper'))==1 for roi in [(350,14,516,36),(300,0,710,65),(310,0,960,70)]) and len(phrase(words(im,(350,735,850,800)),'Write a message'))==1
+          def wait(fn,sec=16):
+              end=time.monotonic()+sec
+              while time.monotonic()<end:
+                  v=fn()
+                  if v is not None and v is not False:return v
+                  time.sleep(.35)
+              raise Hold('expected observation absent or ambiguous')
+          def shotif(fn):
+              im=screen()
+              return im if fn(im) else None
+          def save(im,name):im.save(proof/(name+'.png'))
+          def runs(vals):
+              out=[]
+              for x in vals:
+                  if out and x==out[-1][-1]+1:out[-1][1]=x
+                  else:out.append([x,x])
+              return out
+          def band(im,mode):
+              # Upper player/crop still and central preview. The lower one-thumbnail timeline is a separate detector.
+              ww,hh=im.size; p=im.load(); rec={}
+              for y in range(80,530 if mode=='player' else 740):
+                  labels=[]
+                  for x in range(20,ww-20,3):
+                      r,g,b=p[x,y]
+                      if r>130 and b>130 and r-g>70 and b-g>70: k='m'
+                      elif g>130 and b>130 and g-r>70 and b-r>70:k='c'
+                      else:continue
+                      if labels and labels[-1][0]==k and x-labels[-1][2]<=9:labels[-1][2]=x
+                      else:labels.append([k,x,x])
+                  valid=[]
+                  if mode in ('preview','player'):
+                      minimum,maximum=(120,450) if mode=='preview' else (420,1170)
+                      for a,b in zip(labels,labels[1:]):
+                          w=b[2]-a[1]+1
+                          if a[0]=='m' and b[0]=='c' and minimum<=w<=maximum and min(a[2]-a[1],b[2]-b[1])>=w*.28 and b[1]-a[2]<max(85,w*.14):
+                              valid.append((a[1],b[2]))
+                  if len(valid)==1:rec[y]=valid[0]
+              bands=[]
+              for lo,hi in runs(sorted(rec)):
+                  if hi-lo+1<3:continue
+                  L=int(median(rec[y][0] for y in range(lo,hi+1))); R=int(median(rec[y][1] for y in range(lo,hi+1)))
+                  if not .45*(R-L)/30<=hi-lo+1<=1.55*(R-L)/30+2:continue
+                  bands.append((L,lo,R,hi))
+              return bands[0] if len(bands)==1 else None
+          def preview(im):
+              b=band(im,'preview')
+              if not b:return None
+              l,t,r,d=b
+              if not (120<t<630 and 220<(l+r)/2<980):return None
+              head=words(im,(max(0,l-100),max(0,t-105),min(1200,r+100),t))
+              vid=phrase(head,'Video'); media=phrase(head,'Media')
+              cap=phrase(words(im,(max(0,l-120),d+1,min(1200,r+150),min(799,d+272))),'Caption')
+              if len(vid)+len(media)==1 and len(cap)==1:return (b, bool(vid))
+          def snapshot_preview():
+              im=screen(); obs=preview(im)
+              return (im,obs) if obs else None
+          def diffbar(before,after,b):
+              # Legacy PreviewEditBar for a video: width 60, height 30, first Edit 27×30 starting 3 px in.
+              # Hide cursor capture, compare only around the verified media row; never touch the right-side delete.
+              l,t,r,d=b; box=(max(0,l-12),max(0,t-48),min(1200,r+12),min(800,d+48))
+              delta=ImageChops.difference(before.crop(box),after.crop(box)).convert('L').point(lambda p:255 if p>20 else 0)
+              a=delta.getbbox()
+              if not a:return None
+              x,y,X,Y=a
+              if 49<=X-x<=64 and 22<=Y-y<=33:return (box[0]+x+15,box[1]+(y+Y)/2)
+          def timeline(im,player):
+              # Exact stock VideoTrimModel: 30:1 * 40pt => ONE 1200px thumbnail clipped in <=720pt.
+              # Match the 40px white full-range frame, both 12px handle slabs, the inset dark grip at
+              # each end, AND fixture pixels inside. No dependence on timeline image repetitions.
+              pl,pt,pr,pb=player; cx=(pl+pr)/2; w=min(720,pr-pl+1+16)
+              L=round(cx-w/2); R=round(cx+w/2)-1; p=im.load()
+              if L<25 or R>1175:return None
+              def white(x,y):
+                  a=p[x,y];return min(a)>=188 and max(a)-min(a)<=45
+              def ink(x,y):
+                  r,g,b=p[x,y];return (r>115 and b>115 and min(r,b)-g>58) or (g>115 and b>115 and min(g,b)-r>58)
+              xs=list(range(L+20,R-19,15))
+              borders=[y for y in range(max(380,pb+35),749) if sum(white(x,y) for x in xs)>=.93*len(xs)]
+              border=set(borders);hits=[]
+              for top in borders:
+                  if top-1 in border:continue
+                  if not any(top+k in border for k in (38,39,40)):continue
+                  mid=top+19
+                  if sum(ink(x,mid+9) for x in xs)<.67*len(xs):continue
+                  def handle(x,step):
+                      # Outside and inside grip are bright, grip center is dark only over its 11px center.
+                      flat=all(white(x+i*step,mid) for i in (2,8))
+                      if not flat:return False
+                      return any(sum(max(p[x+i*step,y])<155 for y in range(mid-4,mid+5))>=7
+                                 and white(x+i*step,mid-8) and white(x+i*step,mid+8) for i in (4,5,6))
+                  left=[x for x in range(L-5,L+6) if handle(x,1)]
+                  right=[x for x in range(R-5,R+6) if handle(x,-1)]
+                  if left and right:hits.append((round(median(left)),top,round(median(right)),top+39))
+              return hits[0] if len(hits)==1 else None
+          def editor(im):
+              player=band(im,'player');film=timeline(im,player) if player else None
+              if not player or not film:return None
+              pl,pt,pr,pb=player; l,t,r,d=film; cx=(l+r)/2
+              if not (12<=d-t+1<=48 and abs(cx-(pl+pr)/2)<=16 and pb+32<t and d<745):return None
+              # VideoModalLayout uses the 48pt scrubber row followed by top margin 16 and a 40pt centered footer.
+              # Identify exactly four approximately equally spaced white tool glyphs in that footer. Reject if
+              # any extra bright background, text, guessed crop point, or uncertain spacing.
+              cy=round((t+d)/2+60)
+              if cy+14>=800:return None
+              p=im.load(); xs=[]
+              for x in range(round(cx)-104,round(cx)+105):
+                  n=sum(min(p[x,y])>172 and max(p[x,y])-min(p[x,y])<47 for y in range(cy-12,cy+13))
+                  if n>=2:xs.append(x)
+              parts=[]
+              for a,b in runs(xs):
+                  if parts and a-parts[-1][1]<=4:parts[-1][1]=b
+                  else:parts.append([a,b])
+              if len(parts)!=4 or any(not 6<=b-a<=32 for a,b in parts):return None
+              cs=[(a+b)/2 for a,b in parts]
+              if abs((cs[0]+cs[-1])/2-cx)>5 or not all(32<=b-a<=58 for a,b in zip(cs,cs[1:])):return None
+              if max(b-a for a,b in zip(cs,cs[1:]))-min(b-a for a,b in zip(cs,cs[1:]))>7:return None
+              return (cs[0],cy),player,film
+          def editor_snapshot():
+              im=screen();g=editor(im)
+              return (im,g) if g else None
+          def crop_snapshot():
+              im=screen(); b=band(im,'player')
+              if not b or not 4<=b[3]-b[1]+1<40 or timeline(im,b):return None
+              cx=(b[0]+b[2])/2
+              reset=phrase(words(im,(max(0,round(cx)-170),max(420,b[3]+30),min(1199,round(cx)+170),799)),'Reset')
+              if len(reset)!=1:return None
+              return im,b,reset[0]
+          def safe_active():
+              try:return active()
+              except (sp.CalledProcessError,sp.TimeoutExpired):return ''
+          def descends(pid0,parent):
+              seen=set()
+              while pid0>1 and pid0 not in seen:
+                  if pid0==parent:return True
+                  seen.add(pid0); pid0=int(Path(f'/proc/{pid0}/stat').read_text().rsplit(')',1)[1].split()[1])
+              return False
+          def chooser():
+              w=safe_active()
+              if not w or w==wid:return None
+              try:
+                  p=pid(w); proc=Path(f'/proc/{p}')
+                  if proc.stat().st_uid!=os.getuid():return None
+                  ex=(proc/'exe').resolve(); args=(proc/'cmdline').read_bytes().decode().split('\0')
+                  cl=cmd('xprop','-id',w,'WM_CLASS').lower()
+                  if ex==Path('/usr/bin/zenity') and 'zenity' in cl and '--file-selection' in args and descends(p,app.pid):pass
+                  elif ex==Path('/usr/bin/kdialog') and 'kdialog' in cl and '--getopenfilename' in args and descends(p,app.pid):pass
+                  elif ex in {Path('/usr/libexec/xdg-desktop-portal-gtk'),Path('/usr/libexec/xdg-desktop-portal-gnome')} and 'portal' in cl:
+                      # Portals are DBus-activated, not Telegram descendants: demand a transient owner explicitly bound to this client.
+                      tr=cmd('xprop','-id',w,'WM_TRANSIENT_FOR'); ids=re.findall(r'0x[0-9a-fA-F]+',tr)
+                      if len(ids)!=1 or int(ids[0],16)!=int(wid):return None
+                      if '_NET_WM_WINDOW_TYPE_DIALOG' not in cmd('xprop','-id',w,'_NET_WM_WINDOW_TYPE'):return None
+                  else:return None
+                  if 'IsViewable' not in cmd('xwininfo','-id',w):return None
+                  return w,p,str(ex)
+              except (OSError,ValueError,sp.SubprocessError):return None
+          def samechooser(c):require(chooser()==c,'focused chooser identity changed; no keyboard event sent')
+          def calib():
+              data=json.loads((raw/'cal.json').read_text());im=Image.open(raw/'cal.png').convert('RGB')
+              require(isinstance(data,list) and data and data[0].get('frame')==[0,0,1200,800] and im.size in ((1200,800),(2400,1600)),'logical calibration canvas')
+              im=im.resize((1200,800)); require(alice(im),'calibration is not Alice chat with blank composer')
+              found=[]
+              for n in data:
+                  f=n.get('frame')
+                  if n.get('visible') is not True or n.get('disabled') is True or not isinstance(f,list) or len(f)!=4:continue
+                  if not re.fullmatch(r'k\d+\.button',str(n.get('id',''))):continue
+                  if str(n.get('label','')).strip().lower()!='attach media':continue
+                  x,y,w,h=f
+                  if not (10<=w<=70 and 10<=h<=70 and 290<x+w/2<420 and 730<y+h/2<800):continue
+                  found.append((n['id'],f))
+              require(len(found)==1,'unique calibrated Attach Media button absent'); name,(x,y,w,h)=found[0]
+              pt=(round(x+w/2),round(y+h/2))
+              print('calibrated',name,[x,y,w,h],flush=True)
+              return im,pt
+          def steady_chat(before,after):
+              # History only (no status clock or composing caret). A new message or scroll should change bottom history.
+              roi=(320,90,1180,737); a,b=[im.crop(roi) for im in (before,after)]
+              delta=ImageChops.difference(a,b).convert('L').point(lambda p:255 if p>36 else 0)
+              change=ImageStat.Stat(delta).mean[0]/255
+              def tokens(im):
+                  rows=words(im,(343,310,1140,734))
+                  return [re.sub(r'[^a-z0-9]','',w) for ln in rows.values() for w,_ in ln if len(re.sub(r'[^a-z]','',w))>=3]
+              first,last=tokens(before),tokens(after)
+              require(len(first)>=5 and first==last and change<.025,'chat history or text changed after cancel')
+              print('unchanged history OCR words:',len(first),'changed pixel fraction:',round(change,5));return True
+          def native():
+              global app,wm,wid
+              mark('separate_cli_calibration'); cal,attach=calib()
+              mark('start_actual_alice'); wm=sp.Popen(['openbox','--sm-disable'],stdout=sp.DEVNULL,stderr=sp.DEVNULL);time.sleep(.7)
+              log=(raw/'native.log').open('wb',buffering=0)
+              app=sp.Popen([launcher,'--root',raw/'live-root','--sample',raw/'sample','--open','chat.screen','--peer','7770002','--day','--size','1200x800'],stdout=log,stderr=log)
+              def get_client():
+                  require(app.poll() is None,'application exited before offline readiness')
+                  if b'OfflineAccountSeed: switched to the offline account' not in (raw/'native.log').read_bytes():return None
+                  try:wins=winlist(app.pid)
+                  except sp.CalledProcessError:return None
+                  return wins[0] if len(wins)==1 else None
+              wid=wait(get_client,50);require(pid(wid)==app.pid and Path(f'/proc/{app.pid}/exe').resolve()==exe,'native client PID/exe')
+              with open(f'/proc/{app.pid}/exe','rb') as f:require(hashlib.file_digest(f,'sha256').hexdigest()==bin_sha,'wrong live executable')
+              xd('windowactivate','--sync',wid)
+              before=wait(lambda:shotif(alice),20)
+              x,y=attach
+              iconroi=(x-13,y-13,x+14,y+14); a,b=cal.crop(iconroi).convert('L'),before.crop(iconroi).convert('L')
+              require(ImageStat.Stat(a).stddev[0]>8 and ImageStat.Stat(b).stddev[0]>8 and ImageStat.Stat(ImageChops.difference(a,b)).mean[0]<16,'native paperclip does not match calibrated icon')
+              save(before,'01-alice');print('native Alice + blank composer, binary',bin_sha,'client',wid)
+              mark('native_attachment_menu');move(x,y,1)
+              def menu():
+                  im=screen();q=phrase(words(im,(max(0,x-85),max(75,y-475),min(1200,x+380),min(800,y+10))),'Photo or Video')
+                  return (im,q[0]) if len(q)==1 else None
+              panel,action=wait(menu);save(panel,'02-photo-or-video');move(*action,1)
+              mark('new_native_file_chooser');c=wait(chooser,18);print('verified focused chooser',c)
+              clip=str(raw/'fixtures/qa-r5-strip.mp4')
+              samechooser(c);xd('key','--clearmodifiers','ctrl+l');time.sleep(.4)
+              samechooser(c);xd('type','--clearmodifiers','--delay','8','--',clip);time.sleep(.45)
+              # Exactly one Return, directed only to the verified file chooser. No retries or Return sent to the main client.
+              samechooser(c);xd('key','--window',c[0],'--clearmodifiers','Return')
+              wait(lambda:safe_active()==wid,12);own()
+              mark('actual_preview'); move(30,85)
+              pre,(b,dialog)=wait(snapshot_preview,22);save(pre,'03-preview')
+              l,t,r,d=b; row=((l+r)/2,(t+d)/2)
+              print('verified matching preview strip',b,'video-style dialog',dialog)
+              mark('native_edit')
+              if dialog:move(*row,1)
+              else:
+                  move(*row); time.sleep(.65)
+                  hover=screen();bar=diffbar(pre,hover,b)
+                  if bar is not None:
+                      print('verified legacy hover-only 60x30 edit strip; selecting first icon',bar);move(*bar,1)
+                  else:
+                      move(*row,3)
+                      def editmenu():
+                          im=screen(); hits=phrase(words(im,(max(0,int(row[0])-270),max(0,t-220),min(1200,int(row[0])+360),min(800,d+285))),'Edit Video')
+                          return hits[0] if len(hits)==1 else None
+                      action=wait(editmenu,5);move(*action,1)
+              mark('verified_editor_before_crop');outer, (croppt,player,film)=wait(editor_snapshot,18);save(outer,'04-editor')
+              print('verified player / thumbnail filmstrip / first of four center tools:',player,film,croppt)
+              move(*croppt,1)
+              mark('crop_reset_and_actual_narrow_still');crop,still,reset=wait(crop_snapshot,18);save(crop,'05-crop')
+              print('Reset text location:',reset,'actual fitted two-color still bbox:',still,'height px:',still[3]-still[1]+1)
+              mark('cancel_crop');key('Escape');wait(editor_snapshot,10)
+              mark('cancel_editor');key('Escape');wait(snapshot_preview,10)
+              mark('cancel_preview');key('Escape');move(30,85);after=wait(lambda:shotif(alice),12)
+              steady_chat(before,after);save(after,'06-cancelled')
+              mark('clean_exit');key('ctrl+q');require(app.wait(timeout=12)==0,'actual app quit nonzero');(proof/'clean-exit.txt').write_text('Native Telegram process exited 0 after canceling all three views.\n')
+          try:
+              native()
+          except Exception as e:
+              # Never publish raw screenshots, chooser contents, untrusted captures or the app log on failure.
+              print('HOLD phase='+phase, type(e).__name__,str(e)[:180]);sys.exit(1)
+          finally:
+              for p in (app,wm):
+                  if p and p.poll() is None:
+                      p.terminate()
+                      try:p.wait(timeout=2)
+                      except sp.TimeoutExpired:p.kill();p.wait()
+          PY
+          phase=live_route
+          profile_run live 245s /usr/bin/python3 -u "$raw/drive.py" "$raw" "$proof" "$TG_LAUNCHER" "$TG_EXE" "$BIN_SHA" | tee "$proof/milestones.txt"
+          test -s "$proof/05-crop.png" && test -s "$proof/06-cancelled.png" && test -f "$proof/clean-exit.txt"
+          echo 'QUALIFIED stock native attach → preview → player/scrubber → crop Reset + matching sub-40 px still → cancel back to Alice with matching sampled history OCR and <2.5% changed history pixels; clean exit. This demonstrates reachability, not incorrect crop selection or any fix.' >> "$proof/result.txt"
+      - name: Upload verified route phases only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-host-2324f114-cache-r5-video-crop-route
+          path: ${{ runner.temp }}/r5-proof/
+          if-no-files-found: warn
+          retention-days: 3
