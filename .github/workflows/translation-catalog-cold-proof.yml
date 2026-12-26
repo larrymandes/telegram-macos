@@ -1,0 +1,200 @@
+name: Translation catalog supplemental Release probe
+
+on:
+  push:
+    branches:
+      - ci-translation-catalog-cold-proof
+
+permissions: {}
+
+jobs:
+  cold-proof:
+    if: ${{ github.repository == 'larrymandes/telegram-macos' && github.ref == 'refs/heads/ci-translation-catalog-cold-proof' && github.event_name == 'push' && github.event.repository.private == false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Verify immutable public sources and compare first versus repeated access
+        run: |
+          set -euo pipefail
+          WORK="$(mktemp -d "$RUNNER_TEMP/translation-cold-proof.XXXXXX")"
+          mkdir "$WORK/home"
+          A=0552e62131d786b919a1ee98dafa25e276e9369f
+          B=e0e2f0f09fe7e2d117a492c33f0e5573cd336d4a
+          SOURCE=packages/OnDeviceSpeech/Sources/TranslationLanguages/Translate.swift
+          IMAGE=swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+          fetch=(curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --connect-timeout 10 --max-time 60)
+          "${fetch[@]}" "https://raw.githubusercontent.com/TelegramMessenger/telegram-macos/$A/$SOURCE" -o "$WORK/A.raw"
+          "${fetch[@]}" "https://raw.githubusercontent.com/larrymandes/telegram-macos/$B/$SOURCE" -o "$WORK/B.raw"
+          "${fetch[@]}" "https://api.github.com/repos/larrymandes/telegram-macos/commits/$B" -o "$WORK/B.commit.json"
+          python3 - "$WORK" "$A" "$B" <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+
+          work, a, b = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+          expected = {
+              'A': 'e9ff6e04b5e52c435ca25a3712b533a7cad4b9c2',
+              'B': '9cc67b3267c983153e10efae9e2b16a2a1db38b5',
+          }
+          commit = json.loads((work / 'B.commit.json').read_bytes())
+          assert commit['sha'] == b
+          assert [p['sha'] for p in commit['parents']] == [a]
+          marker = b'\n    private static let userAgents:'
+          removed = (b'import FoundationUtils\n', b'import SwiftSignalKit\n')
+          for arm, revision in [('A', a), ('B', b)]:
+              raw = (work / (arm + '.raw')).read_bytes()
+              blob = hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest()
+              assert blob == expected[arm], (arm, blob)
+              assert raw.count(marker) == 1
+              prefix = raw.split(marker, 1)[0]
+              assert prefix.count(b'public struct Translate {') == 1
+              assert prefix.count(b'public static var supportedTranslationLanguages = ') == 1
+              for line in removed:
+                  assert prefix.count(line) == 1
+                  prefix = prefix.replace(line, b'', 1)
+              # Only two unrelated imports and the synthetic closing brace differ
+              # from the byte-exact prefix of the approved source blob.
+              prefix += b'\n}\n'
+              directory = work / arm
+              directory.mkdir()
+              (directory / 'Catalog.swift').write_bytes(prefix)
+              print(f'arm={arm} revision={revision} git_blob={blob} raw_sha256={hashlib.sha256(raw).hexdigest()} prefix_sha256={hashlib.sha256(prefix).hexdigest()}')
+          print('Verified candidate parent and both full Git blob hashes before extraction.')
+          PY
+          cat > "$WORK/main.swift" <<'SWIFT'
+          import Dispatch
+          import CatalogProbe
+
+          @inline(never) func read() -> [String] { Translate.supportedTranslationLanguages }
+          @inline(never) func readCount() -> Int { Translate.supportedTranslationLanguages.count }
+          func digest(_ a: [String]) -> UInt64 {
+              var h: UInt64 = 0xcbf29ce484222325
+              for s in a {
+                  for b in s.utf8 { h = (h ^ UInt64(b)) &* 0x100000001b3 }
+                  h = (h ^ 0xff) &* 0x100000001b3
+              }
+              return h
+          }
+
+          for _ in 0..<64 { _ = DispatchTime.now().uptimeNanoseconds }
+          var empty: [UInt64] = []
+          for _ in 0..<33 {
+              let t = DispatchTime.now().uptimeNanoseconds
+              empty.append(DispatchTime.now().uptimeNanoseconds - t)
+          }
+          let t0 = DispatchTime.now().uptimeNanoseconds
+          let a = read()
+          let t1 = DispatchTime.now().uptimeNanoseconds
+          let hash = digest(a)
+          precondition(a.count == 108 && hash == 0x6991b79726a7a6b5)
+          var total = 0
+          let t2 = DispatchTime.now().uptimeNanoseconds
+          for _ in 0..<100_000 { total += readCount() }
+          let t3 = DispatchTime.now().uptimeNanoseconds
+          precondition(total == 10_800_000)
+          print("\(t1-t0)\t\(t3-t2)\t\(empty.sorted()[16])\t\(a.count)\t\(String(hash,radix:16))\t\(total)")
+          SWIFT
+          cat > "$WORK/run.sh" <<'BASH'
+          set -euo pipefail
+          cd /work
+          swiftc --version
+          swiftc --version | grep -E 'Swift version 6\.4\.4([[:space:]]|$)'
+          uname -m
+          for arm in A B; do
+            swiftc -O -whole-module-optimization -emit-library -static \
+              -emit-module -module-name CatalogProbe \
+              -emit-module-path "/work/$arm/CatalogProbe.swiftmodule" \
+              -o "/work/$arm/libCatalogProbe.a" "/work/$arm/Catalog.swift"
+            swiftc -O -I "/work/$arm" -L "/work/$arm" -lCatalogProbe \
+              /work/main.swift -o "/work/$arm/probe"
+            sha256sum "/work/$arm/probe"
+          done
+          printf 'block\tposition\tarm\tcold_ns\twarm_batch_ns\ttimer_ns\tcount\tdigest\twarm_count\n' > /work/raw.tsv
+          # Each invocation is a fresh OS process; the actual process launch is
+          # outside the clock interval. The first eight complete blocks are a
+          # fixed machine/cache warm-up, preserved for audit but not inference.
+          for ((block=0; block<208; block++)); do
+            if ((block % 2 == 0)); then order=(A B B A); else order=(B A A B); fi
+            for ((position=0; position<4; position++)); do
+              arm=${order[$position]}
+              result=$("/work/$arm/probe")
+              printf '%s\t%s\t%s\t%s\n' "$block" "$position" "$arm" "$result" >> /work/raw.tsv
+            done
+          done
+          BASH
+          CPU=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          printf 'Host affinity pin: CPU %s\n' "$CPU"
+          docker pull "$IMAGE"
+          docker image inspect --format '{{.Id}} {{.Architecture}} {{json .RepoDigests}}' "$IMAGE"
+          docker run --rm --network none --cpuset-cpus "$CPU" --cap-drop ALL \
+            --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+            -e HOME=/work/home -v "$WORK:/work" -w /work "$IMAGE" \
+            /bin/bash -euo pipefail /work/run.sh
+          # Always expose the complete raw roster, including discarded warm-up
+          # blocks. No samples are rejected or replaced.
+          sha256sum "$WORK/main.swift" "$WORK/run.sh" "$WORK/raw.tsv"
+          cat "$WORK/raw.tsv"
+          python3 - "$WORK/raw.tsv" <<'PY'
+          import csv, math, random, statistics as st, sys
+
+          with open(sys.argv[1], newline='') as f:
+              rows = list(csv.DictReader(f, delimiter='\t'))
+          assert len(rows) == 208 * 4, len(rows)
+          keys = ('block', 'position', 'cold_ns', 'warm_batch_ns', 'timer_ns', 'count', 'warm_count')
+          for i, row in enumerate(rows):
+              assert None not in row and len(row) == 9, ('malformed row', i)
+              for key in keys:
+                  row[key] = int(row[key])
+              block, pos = divmod(i, 4)
+              assert row['block'] == block and row['position'] == pos
+              assert row['arm'] == ('ABBA' if block % 2 == 0 else 'BAAB')[pos]
+              assert row['count'] == 108 and row['digest'] == '6991b79726a7a6b5'
+              assert row['warm_count'] == 10_800_000
+              assert row['cold_ns'] > 0 and row['warm_batch_ns'] > 0 and row['timer_ns'] >= 0
+          blocks = [rows[i:i+4] for i in range(8*4, len(rows), 4)]
+          assert len(blocks) == 200
+          arms = {arm: [r for block in blocks for r in block if r['arm'] == arm] for arm in 'AB'}
+          assert all(len(v) == 400 for v in arms.values())
+
+          def p95(values):
+              ordered = sorted(values)
+              return ordered[math.ceil(.95 * len(ordered)) - 1]
+
+          def bootstrap_ci(values, seed):
+              rng = random.Random(seed)
+              n = len(values)
+              boot = sorted(st.median(rng.choices(values, k=n)) for _ in range(4000))
+              return boot[99], boot[3899]
+
+          def evaluate(key, divisor, abs_floor, seed):
+              samples = {arm: [r[key] / divisor for r in arms[arm]] for arm in 'AB'}
+              diffs, logratios = [], []
+              for block in blocks:
+                  av = st.mean(r[key] / divisor for r in block if r['arm'] == 'A')
+                  bv = st.mean(r[key] / divisor for r in block if r['arm'] == 'B')
+                  diffs.append(bv - av)
+                  logratios.append(math.log(bv / av))
+              d = st.median(diffs)
+              dlo, dhi = bootstrap_ci(diffs, seed)
+              relative = lambda logratio: 100 * math.expm1(logratio)
+              ratio = relative(st.median(logratios))
+              llo, lhi = bootstrap_ci(logratios, seed + 1)
+              rlo, rhi = relative(llo), relative(lhi)
+              print(f'{key} / {divisor}: A median {st.median(samples["A"]):.3f} ns, p95 {p95(samples["A"]):.3f}; B median {st.median(samples["B"]):.3f} ns, p95 {p95(samples["B"]):.3f}')
+              print(f'paired block median B-A {d:.3f} ns (95% bootstrap CI {dlo:.3f}, {dhi:.3f}); ratio {ratio:.3f}% (95% CI {rlo:.3f}, {rhi:.3f})')
+              clear = dlo > abs_floor and rlo > 3.0
+              print(f'clear regression threshold: lower absolute CI > {abs_floor:.3f} ns AND lower relative CI > 3%; observed={clear}')
+              return clear
+
+          print('SAMPLE ROSTER: 832 fresh processes, 32 fixed warm-up, 800 measured, 200 paired ABBA/BAAB blocks.')
+          timers = {arm: [r['timer_ns'] for r in arms[arm]] for arm in 'AB'}
+          for arm in 'AB':
+              print(f'timer control {arm}: median={st.median(timers[arm])} ns, p95={p95(timers[arm])} ns')
+          timer_spread = max(p95(v) - st.median(v) for v in timers.values())
+          cold = evaluate('cold_ns', 1, max(100, 5 * timer_spread), 1729)
+          warm = evaluate('warm_batch_ns', 100_000, 0.5, 1731)
+          print('RESULT: ' + ('HOLD: clear regression in isolated source-prefix probe.' if cold or warm else 'INCONCLUSIVE: no clear isolated regression at preregistered detection threshold; this is not proof of parity.'))
+          print('Scope: two unused package imports omitted and source closed before userAgents; only accessor, not real detector or entire SwiftPM target. Detection threshold is not an allowed slowdown budget. Actual package Release results are needed for a positive no-slowdown claim.')
+          PY
