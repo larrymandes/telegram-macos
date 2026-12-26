@@ -1,0 +1,341 @@
+name: Native TelegramHost cached idle diagnosis
+on:
+  push:
+    branches: [dot-host-baseline-linux-r2]
+    paths: ['.github/workflows/dot-host-idle-cache-r3.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dot-host-baseline-linux
+  cancel-in-progress: false
+jobs:
+  idle:
+    if: github.repository == 'larrymandes/telegram-macos' && github.ref == 'refs/heads/dot-host-baseline-linux-r2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CACHE_KEY: host-linux-debug-swift644-2324f1142364aa9f1b33fb95eb5e62ffdf470545-3a3404d17fe4edf706da18a01c4537fdc6296fa9-d97259c9d03100d284a1a1fe1da3428795872cfc-3b4a30e2757e51a244804d46bc9820e19ef19e1e53a44c87fb2bdf2eac401672-19dc328a40bbd9e040c56975057061ecf40f26ba45474d8a3c068326c7b813ea
+      ARCHIVE_SHA: 19dc328a40bbd9e040c56975057061ecf40f26ba45474d8a3c068326c7b813ea
+      ARCHIVE_BYTES: '348298780'
+      BIN_SHA: 0a7e3f05fa44bd49d3ffab82f7fdacc0d1dc8fa0d25aebbaa6e7c007e6dce3c0
+      LAUNCHER_SHA: b8db9903f67241c74d16572fb5f4dffea79317578dc1fba57daa7d1106d1c58a
+      WEBKIT_SHA: 5817169e2a35f53da505f8289c33ccb41b3b9c09a4c8cc42f14b3b9c2c8296d3
+      APP_REF: 2324f1142364aa9f1b33fb95eb5e62ffdf470545
+      LOOM_REF: 3a3404d17fe4edf706da18a01c4537fdc6296fa9
+      IOS_PUBLIC_REF: d97259c9d03100d284a1a1fe1da3428795872cfc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare proof and identify exact own R2 cache
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r3-idle-proof"
+          {
+            echo "Own source-built R2 Debug package from run 51979742168; no source checkout, build or cache save"
+            echo "App: $APP_REF"; echo "Loom: $LOOM_REF"; echo "Public iOS substitute: $IOS_PUBLIC_REF"
+            echo "Swift: 6.4.4 (verified in producer run)"
+            echo "Exact cache: $CACHE_KEY"
+            uname -a; cat /etc/os-release
+            printf 'Runner image: %s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          } | tee "$RUNNER_TEMP/r3-idle-proof/provenance.txt"
+          test "$(uname -m)" = x86_64
+          . /etc/os-release
+          test "$ID" = ubuntu && test "$VERSION_ID" = 24.04
+      - name: Restore existing exact package (never build or save)
+        id: restored
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/Telegram-linux-x86_64.tar.gz
+          key: ${{ env.CACHE_KEY }}
+          fail-on-cache-miss: true
+      - name: Runtime tools only
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3 xvfb xauth openbox imagemagick xdotool x11-utils mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji tesseract-ocr tesseract-ocr-eng dbus-x11 libasound2t64 libpulse0 libpipewire-0.3-0t64 bubblewrap xdg-dbus-proxy libwebkit2gtk-4.1-0
+          dpkg-query -W -f='${Package} ${Version}\n' | sort > "$RUNNER_TEMP/r3-idle-proof/packages.txt"
+          df -h; free -h
+      - name: Verify archive and relocated package identity
+        env:
+          CACHE_HIT: ${{ steps.restored.outputs.cache-hit }}
+          MATCHED_KEY: ${{ steps.restored.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          test "$CACHE_HIT" = true
+          test "$MATCHED_KEY" = "$CACHE_KEY"
+          cd "$RUNNER_TEMP/r3-idle-proof"
+          archive="$RUNNER_TEMP/Telegram-linux-x86_64.tar.gz"
+          test -f "$archive" && test ! -L "$archive"
+          test "$(stat -c%s "$archive")" = "$ARCHIVE_BYTES"
+          printf '%s  %s\n' "$ARCHIVE_SHA" "$archive" | sha256sum -c -
+          sha256sum "$archive" > package.sha256
+          stat -c%s "$archive" > package-bytes.txt
+          python3 - "$archive" <<'PY'
+          import sys, tarfile
+          from pathlib import PurePosixPath
+          with tarfile.open(sys.argv[1]) as t:
+              seen = set()
+              for m in t.getmembers():
+                  p = PurePosixPath(m.name)
+                  assert p.parts and p.parts[0] == 'Telegram-linux-x86_64', m.name
+                  assert not p.is_absolute() and '..' not in p.parts, m.name
+                  assert m.isfile() or m.isdir(), m.name
+                  assert not m.issym() and not m.islnk() and not (m.mode & 0o6000), m.name
+                  assert str(p) not in seen, m.name
+                  seen.add(str(p))
+              assert seen
+          PY
+          mkdir "$RUNNER_TEMP/r3-package"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/r3-package" --no-same-owner --no-same-permissions
+          pack="$RUNNER_TEMP/r3-package/Telegram-linux-x86_64"
+          test -z "$(find "$pack" -type l -print -quit)"
+          test -x "$pack/Telegram" && test -x "$pack/Telegram.bin" && test -x "$pack/loom-webkit"
+          (
+            cd "$pack"
+            printf '%s  %s\n' "$LAUNCHER_SHA" Telegram "$BIN_SHA" Telegram.bin "$WEBKIT_SHA" loom-webkit | sha256sum -c -
+            sha256sum Telegram Telegram.bin loom-webkit
+          ) | tee packaged-binaries.sha256
+          env -u LD_LIBRARY_PATH ldd "$pack/Telegram.bin" | tee relocated-ldd.txt
+          env -u LD_LIBRARY_PATH ldd "$pack/loom-webkit" | tee relocated-webkit-ldd.txt
+          if grep -q 'not found' relocated*-ldd.txt; then exit 1; fi
+          for name in libswiftCore.so libloom_gpui.so libcall_engine.so; do
+            grep -F "$name => $pack/lib/$name " relocated-ldd.txt
+          done
+          printf 'TG_LAUNCHER=%s\nTG_EXE=%s\n' "$pack/Telegram" "$(realpath "$pack/Telegram.bin")" >> "$GITHUB_ENV"
+      - name: Native sample readiness, visible and minimized idle CPU
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/r3-idle-proof"
+          mkdir -p "$RUNNER_TEMP/r3-idle-root" "$RUNNER_TEMP/r3-idle-home/runtime" "$RUNNER_TEMP/r3-sample-files"
+          chmod 700 "$RUNNER_TEMP/r3-idle-home/runtime"
+          export HOME="$RUNNER_TEMP/r3-idle-home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache" XDG_RUNTIME_DIR="$HOME/runtime"
+          export GPUI_RENDERER=cpu XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 TG_OFFLINE_SEED_MESSAGES=1 TG_OFFLINE_SEED_ONLINE=1
+          unset WAYLAND_DISPLAY LOOM_GPUI_DAMAGE LD_LIBRARY_PATH
+          cat > "$RUNNER_TEMP/locate-lab.py" <<'PY'
+          # Observe the left list only; never click guessed coordinates.
+          import csv, re, sys
+          from collections import defaultdict
+          lines = defaultdict(list)
+          with open(sys.argv[1], newline='') as f:
+              for r in csv.DictReader(f, delimiter='\t'):
+                  if r['level'] == '5' and r['text'].strip():
+                      lines[(r['page_num'],r['block_num'],r['par_num'],r['line_num'])].append(r)
+          candidates = []
+          for words in lines.values():
+              words.sort(key=lambda r: int(r['left']))
+              for j, w in enumerate(words):
+                  if re.fullmatch(r'lab\s+channel', w['text'].strip(), re.I):
+                      pair = [w]
+                  elif re.fullmatch(r'lab',w['text'].strip(),re.I) and j+1<len(words) and re.fullmatch(r'channel',words[j+1]['text'].strip(),re.I):
+                      pair = [w, words[j+1]]
+                  else:
+                      continue
+                  x0 = min(int(v['left']) for v in pair)
+                  x1 = max(int(v['left'])+int(v['width']) for v in pair)
+                  y0 = min(int(v['top']) for v in pair)
+                  y1 = max(int(v['top'])+int(v['height']) for v in pair)
+                  x, y = (x0+x1)//6, (y0+y1)//6  # screenshot sidebar is 3x scaled
+                  if 0 < x < 300 and 50 < y < 780:
+                      candidates.append((x, y))
+          if len(candidates) != 1:
+              sys.exit(2)
+          print(*candidates[0])
+          PY
+          cat > "$RUNNER_TEMP/idle.py" <<'PY'
+          import os, sys, time, json
+          from pathlib import Path
+          pid,exe,seconds,out=int(sys.argv[1]),os.path.realpath(sys.argv[2]),int(sys.argv[3]),Path(sys.argv[4])
+          hz=os.sysconf('SC_CLK_TCK')
+          def info(p):
+              try:
+                  a,b=Path(f'/proc/{p}/stat').read_text().rsplit(')',1); f=b.split()
+                  return dict(pid=p,comm=a.split('(',1)[1],ppid=int(f[1]),sid=int(f[3]),start=int(f[19]),own=int(f[11])+int(f[12]),waited=int(f[13])+int(f[14]),state=f[0])
+              except (FileNotFoundError,ProcessLookupError,PermissionError,ValueError,IndexError): return None
+          root=info(pid); assert root and root['sid']==pid and os.path.realpath(f'/proc/{pid}/exe')==exe
+          identity=root['start']
+          def snap():
+              allp={}
+              for d in os.scandir('/proc'):
+                  if d.name.isdigit():
+                      r=info(int(d.name))
+                      if r: allp[r['pid']]=r
+              root=allp.get(pid); assert root and root['start']==identity and root['state']!='Z' and os.path.realpath(f'/proc/{pid}/exe')==exe
+              ids={p for p,r in allp.items() if r['sid']==pid}|{pid}
+              while True:
+                  new=ids|{p for p,r in allp.items() if r['ppid'] in ids}
+                  if new==ids: break
+                  ids=new
+              rows=[allp[p] for p in sorted(ids)]
+              return dict(t_ns=time.monotonic_ns(),app_own_ticks=root['own'],session_inclusive_ticks=sum(r['own']+r['waited'] for r in rows),processes=rows)
+          start=time.monotonic(); rows=[]
+          with out.open('w') as f:
+              for i in range(seconds+1):
+                  time.sleep(max(0,start+i-time.monotonic())); s=snap(); rows.append(s)
+                  f.write(json.dumps(s)+'\n'); f.flush()
+          a,b=rows[0],rows[-1]; elapsed=(b['t_ns']-a['t_ns'])/1e9
+          assert elapsed>=seconds-0.1
+          app=b['app_own_ticks']-a['app_own_ticks']; total=b['session_inclusive_ticks']-a['session_inclusive_ticks']
+          assert app>=0 and total>=0
+          seen={(r['pid'],r['start']) for s in rows for r in s['processes']}; first={(r['pid'],r['start']) for r in a['processes']}; last={(r['pid'],r['start']) for r in b['processes']}
+          summary=dict(elapsed_s=elapsed,clk_tck=hz,app_cpu_ticks=app,session_inclusive_cpu_ticks=total,app_one_core_pct=app/hz/elapsed*100,session_one_core_pct=total/hz/elapsed*100,observed_identities=len(seen),appeared=len(seen-first),departed=len(seen-last),samples=len(rows),pid=pid,starttime_ticks=identity,exe=exe,caveat='process session and observed descendants, inclusive of waited children; orphaned/unobserved exits may be missed; excludes Xvfb/WM')
+          print(json.dumps(summary)); out.with_suffix('.summary.json').write_text(json.dumps(summary,indent=2))
+          PY
+          cat > "$RUNNER_TEMP/idle-x11.sh" <<'BASH'
+          set -Eeuo pipefail
+          phase=start
+          trap 'rc=$?; echo "FAILED phase=$phase line=$LINENO status=$rc" >&2' ERR
+          echo 'Start offline sample in validated relocated package'
+          openbox --sm-disable > idle-wm.log 2>&1 & wm_pid=$!
+          sleep 1
+          setsid "$TG_LAUNCHER" --root "$RUNNER_TEMP/r3-idle-root" --sample "$RUNNER_TEMP/r3-sample-files" --open chat.screen --peer 8597704792 --day --size 1200x800 > idle-app.log 2>&1 & app_pid=$!
+          cleanup() {
+            rc=$?
+            trap - EXIT
+            if [[ -n "$app_pid" ]]; then
+              kill "$app_pid" 2>/dev/null || true; wait "$app_pid" 2>/dev/null || true
+            fi
+            kill "$wm_pid" 2>/dev/null || true; wait "$wm_pid" 2>/dev/null || true
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          phase=seed
+          for n in $(seq 1 90); do
+            kill -0 "$app_pid"
+            if grep -Fq 'OfflineAccountSeed: switched to the offline account' idle-app.log; then break; fi
+            sleep 1
+          done
+          grep -Fq 'OfflineAccountSeed: switched to the offline account' idle-app.log
+          test "$(readlink -f "/proc/$app_pid/exe")" = "$TG_EXE"
+          test "$(ps -o sid= -p "$app_pid" | tr -d ' ')" = "$app_pid"
+          printf '%s  %s\n' "$BIN_SHA" "/proc/$app_pid/exe" | sha256sum -c -
+          sha256sum "/proc/$app_pid/exe" > idle-binary.sha256
+          printf 'PID=%s SID=%s\n' "$app_pid" "$app_pid" > idle-process.txt
+          readlink -f "/proc/$app_pid/exe" >> idle-process.txt
+          header_ok() {
+            # The left sidebar occupies x=0..299; this crop is exclusively the right header.
+            convert "$1" -crop 820x70+320+0 +repage -resize 200% "$2-crop.png" || return 1
+            tesseract "$2-crop.png" "$2-ocr" --psm 6 || return 1
+            grep -Eiq 'Lab[[:space:]]+Channel' "$2-ocr.txt"
+          }
+          phase=readiness
+          ready=0; clicked=0; id=''; start=$SECONDS
+          poll="$RUNNER_TEMP/r3-readiness"; mkdir "$poll"
+          echo 'Transient unverified screens (including sign-in QR if present) stay out of uploaded proof.' > idle-readiness-note.txt
+          while (( SECONDS-start < 60 )); do
+            kill -0 "$app_pid"
+            mapfile -t wins < <(xdotool search --all --onlyvisible --pid "$app_pid" --name '^Telegram' 2>/dev/null || true)
+            if (( ${#wins[@]} != 1 )); then sleep 1; continue; fi
+            id=${wins[0]}
+            if ! test "$(xdotool getwindowpid "$id" 2>/dev/null)" = "$app_pid"; then sleep 1; continue; fi
+            if ! timeout 4s xdotool windowactivate --sync "$id"; then sleep 1; continue; fi
+            if ! import -window "$id" "$poll/last.png"; then sleep 1; continue; fi
+            if [[ $(identify -format '%wx%h' "$poll/last.png") != 1200x800 ]]; then sleep 1; continue; fi
+            if header_ok "$poll/last.png" "$poll/header"; then
+              cp "$poll/last.png" idle-ready.png
+              cp "$poll/header-crop.png" idle-readiness-header-crop.png
+              cp "$poll/header-ocr.txt" idle-readiness-header-ocr.txt
+              ready=1; break
+            fi
+            echo "Waiting for Lab Channel right header, elapsed=$((SECONDS-start))s"
+            if (( !clicked && SECONDS-start >= 20 )); then
+              convert "$poll/last.png" -crop 300x800+0+0 +repage -resize 300% "$poll/sidebar.png"
+              tesseract "$poll/sidebar.png" stdout --psm 11 tsv > "$poll/sidebar.tsv"
+              if coords=$(python3 "$RUNNER_TEMP/locate-lab.py" "$poll/sidebar.tsv"); then
+                read -r x y <<< "$coords"
+                cp "$poll/sidebar.png" idle-sidebar-crop.png
+                cp "$poll/sidebar.tsv" idle-sidebar.tsv
+                echo "Native click actual Lab Channel row at $x,$y (single fallback)" | tee idle-fallback-click.txt
+                xdotool mousemove --window "$id" "$x" "$y" click 1
+                clicked=1
+              fi
+            fi
+            sleep 2
+          done
+          if (( !ready )); then echo 'HOLD: Lab Channel never selected in actual right header'; exit 1; fi
+          echo "Confirmed actual right-header Lab Channel, window $id (fallback click=$clicked)"
+          printf 'WID=%s\n' "$id" >> idle-process.txt
+          state() {
+            test "$(xdotool getwindowpid "$id")" = "$app_pid"
+            test "$(readlink -f "/proc/$app_pid/exe")" = "$TG_EXE"
+            xprop -id "$id" _NET_WM_PID WM_NAME WM_STATE _NET_WM_STATE > "$2"
+            xwininfo -id "$id" >> "$2"
+            if [[ $1 == visible ]]; then
+              grep -Fq IsViewable "$2"
+              if grep -Eq '_NET_WM_STATE_HIDDEN|Iconic' "$2"; then return 1; fi
+              test "$(xdotool getactivewindow)" = "$id"
+            else
+              grep -Eq '_NET_WM_STATE_HIDDEN|Iconic' "$2"
+              grep -Eq 'IsUnMapped|IsUnviewable' "$2"
+            fi
+          }
+          screenshot_header() {
+            import -window "$id" "$poll/state.png"
+            test "$(identify -format '%wx%h' "$poll/state.png")" = 1200x800
+            header_ok "$poll/state.png" "$poll/state-header"
+            cp "$poll/state.png" "$1.png"
+            cp "$poll/state-header-crop.png" "$1-header-crop.png"
+            cp "$poll/state-header-ocr.txt" "$1-header-ocr.txt"
+          }
+          phase=visible-before
+          xdotool mousemove 0 0
+          state visible idle-visible-before-state.txt
+          screenshot_header idle-visible-before
+          sleep 15
+          state visible idle-visible-measure-start-state.txt
+          phase=visible-sample
+          python3 "$RUNNER_TEMP/idle.py" "$app_pid" "$TG_EXE" 60 idle-visible.jsonl
+          phase=visible-after
+          state visible idle-visible-after-state.txt
+          screenshot_header idle-visible-after
+          phase=minimize
+          timeout 10s xdotool windowminimize --sync "$id"
+          timeout 3s bash -c '
+            set -o pipefail
+            until xprop -id "$1" WM_STATE _NET_WM_STATE | grep -Eq "_NET_WM_STATE_HIDDEN|Iconic" &&
+                  xwininfo -id "$1" | grep -Eq "IsUnMapped|IsUnviewable"; do
+              sleep 0.1
+            done
+          ' _ "$id"
+          state minimized idle-minimized-before-state.txt
+          sleep 10
+          state minimized idle-minimized-measure-start-state.txt
+          phase=minimized-sample
+          python3 "$RUNNER_TEMP/idle.py" "$app_pid" "$TG_EXE" 60 idle-minimized.jsonl
+          phase=minimized-after
+          state minimized idle-minimized-after-state.txt
+          phase=restore
+          timeout 10s xdotool windowactivate --sync "$id"
+          sleep 2
+          state visible idle-restored-state.txt
+          screenshot_header idle-restored
+          phase=quit
+          xdotool key --clearmodifiers ctrl+q
+          for i in $(seq 1 15); do kill -0 "$app_pid" 2>/dev/null || break; sleep 1; done
+          if kill -0 "$app_pid" 2>/dev/null; then echo 'HOLD: idle app did not quit'; exit 1; fi
+          wait "$app_pid"
+          app_pid=''
+          echo 'Actual app quit with exit 0; both idle windows observed.'
+          BASH
+          timeout 420s dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' bash "$RUNNER_TEMP/idle-x11.sh" 2>&1 | tee idle-driver.log
+          test -s idle-visible.summary.json && test -s idle-minimized.summary.json
+          python3 - <<'PY'
+          import json
+          a,b=[json.load(open(f'idle-{state}.summary.json')) for state in ('visible','minimized')]
+          assert a['samples']==b['samples']==61
+          assert a['pid']==b['pid'] and a['starttime_ticks']==b['starttime_ticks'] and a['exe']==b['exe']
+          assert a['elapsed_s']>=59.9 and b['elapsed_s']>=59.9
+          print(json.dumps({'visible':a,'minimized':b},indent=2))
+          PY
+          printf '%s\n' 'Own R2 exact package; actual stock app Debug software X11; synthetic offline sample Lab Channel. Full screenshots + right-header title identify selected scene; no input during each 60s idle; no damage overlay; no real account/network/hardware/candidate claim. Visible and minimized values are distinct baseline observations, not a before/after optimization.' > idle-method.txt
+          sha256sum idle-*.png idle-visible.jsonl idle-minimized.jsonl idle-visible.summary.json idle-minimized.summary.json > idle-proof.sha256
+      - name: Upload bounded diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-host-2324f114-cache-r3-idle-proof
+          path: ${{ runner.temp }}/r3-idle-proof/
+          if-no-files-found: warn
+          retention-days: 3

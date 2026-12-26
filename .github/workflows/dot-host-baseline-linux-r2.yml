@@ -1,7 +1,6 @@
 name: Native TelegramHost current idle baseline
 on:
-  push:
-    branches: [dot-host-baseline-linux-r2]
+  workflow_dispatch:
 permissions:
   contents: read
   actions: read
