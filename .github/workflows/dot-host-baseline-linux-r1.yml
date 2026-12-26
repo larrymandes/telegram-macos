@@ -1,0 +1,209 @@
+name: Native Linux TelegramHost baseline
+on:
+  push:
+    branches: [dot-host-baseline-linux-r1]
+permissions:
+  contents: read
+concurrency:
+  group: dot-host-baseline-linux
+  cancel-in-progress: false
+jobs:
+  native:
+    if: github.repository == 'larrymandes/telegram-macos' && github.ref == 'refs/heads/dot-host-baseline-linux-r1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      APP_REF: 64ca34ee387effc788474ad9361ec0bac239b405
+      LOOM_REF: fb400507b4e70264100d06f407308a78361f4046
+      IOS_PUBLIC_REF: d97259c9d03100d284a1a1fe1da3428795872cfc
+      JOBS: '3'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: 64ca34ee387effc788474ad9361ec0bac239b405
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Tools and runtime
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          df -h; free -h
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ca-certificates curl git python3 clang-18 lld-18 lld llvm-18 cmake ninja-build meson nasm gperf make perl patch pkg-config gcc g++ libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev xvfb xauth openbox imagemagick xdotool x11-utils mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji tesseract-ocr tesseract-ocr-eng dbus-x11
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install 1.96.1 --profile minimal
+          rustup default 1.100.0
+          if ! command -v plutil; then
+            p=$(find /usr/share/swift /opt "$(dirname "$(realpath "$(command -v swift)")")" -type f -name plutil -print -quit 2>/dev/null || true)
+            test -n "$p" && test -x "$p"
+            dirname "$p" >> "$GITHUB_PATH"
+          fi
+          swift --version; cargo --version; df -h; free -h
+          dpkg-query -W -f='${Package} ${Version}\n' | sort > proof/packages.txt
+          sha256sum proof/packages.txt
+      - name: Verify converter and exact public sources
+        run: |
+          set -euo pipefail
+          command -v plutil
+          python3 -c 'import plistlib,pathlib; pathlib.Path("/tmp/tg-plutil-source.plist").write_bytes(plistlib.dumps({"ok":True}))'
+          plutil -convert binary1 -o /tmp/tg-plutil-binary.plist /tmp/tg-plutil-source.plist
+          python3 -c 'import plistlib,pathlib; b=pathlib.Path("/tmp/tg-plutil-binary.plist").read_bytes(); assert b.startswith(b"bplist00") and plistlib.loads(b)=={"ok":True}'
+          test "$(git rev-parse HEAD)" = "$APP_REF"
+          git config --global url."https://github.com/".insteadOf 'git@github.com:'
+          paths=(packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr)
+          git submodule update --init --jobs "$JOBS" -- "${paths[@]}"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_REF"
+          for path in "${paths[@]}"; do
+            expected=$(git ls-tree "$APP_REF" "$path" | awk '{print $3}')
+            actual=$(git -C "$path" rev-parse HEAD)
+            test "$actual" = "$expected"
+            printf '%s %s\n' "$path" "$actual"
+          done
+          git clone --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout --detach "$IOS_PUBLIC_REF"
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_PUBLIC_REF"
+          ipaths=(third-party/mtproto-engine third-party/td/td)
+          git -C submodules/telegram-ios submodule update --init -- "${ipaths[@]}"
+          for path in "${ipaths[@]}"; do
+            expected=$(git -C submodules/telegram-ios ls-tree "$IOS_PUBLIC_REF" "$path" | awk '{print $3}')
+            actual=$(git -C "submodules/telegram-ios/$path" rev-parse HEAD)
+            test "$actual" = "$expected"
+          done
+          { echo "App: $APP_REF"; echo "Loom: $LOOM_REF"; echo "Public iOS substitute: $IOS_PUBLIC_REF"; git submodule status; git -C submodules/telegram-ios submodule status; swift --version; rustup toolchain list; cargo --version; uname -a; cat /etc/os-release; } > proof/provenance.txt
+          cat proof/provenance.txt
+          printf 'TELEGRAM_ENGINE=%s\n' "$RUNNER_TEMP/engine" >> "$GITHUB_ENV"
+      - name: Stage official engine
+        run: |
+          set -euo pipefail
+          python3 -B tools/engine/stage.py "$TELEGRAM_ENGINE" 2>&1 | tee proof/engine.log
+          test -f "$TELEGRAM_ENGINE/Package.swift"
+          if test -d "$TELEGRAM_ENGINE/cache/lean-4.36.0"; then rm -rf -- "$TELEGRAM_ENGINE/cache/lean-4.36.0"; fi
+          df -h
+          free -h
+      - name: Source-build full app and real helpers
+        run: |
+          set -euo pipefail
+          export CC=clang-18 CXX=clang++-18
+          logfile="$RUNNER_TEMP/full-build.log"
+          python3 -B packages/TelegramHost/build.py --engine "$TELEGRAM_ENGINE" --jobs "$JOBS" > "$logfile" 2>&1 &
+          build=$!
+          while kill -0 "$build" 2>/dev/null; do
+            sleep 60
+            echo "Build heartbeat $(date -u +%FT%TZ)"
+            tail -5 "$logfile" || true
+            df -h "$GITHUB_WORKSPACE"; free -h
+          done
+          set +e
+          wait "$build"; rc=$?
+          set -e
+          tail -2000 "$logfile" > proof/build-tail.log
+          grep -E 'Build complete|error:|fatal error:|No space left' "$logfile" | tail -200 > proof/build-summary.log || true
+          test "$rc" -eq 0
+          git status --short --untracked-files=no >> proof/provenance.txt
+          git submodule status >> proof/provenance.txt
+          git -C submodules/telegram-ios submodule status >> proof/provenance.txt
+          for path in packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr; do
+            test "$(git -C "$path" rev-parse HEAD)" = "$(git ls-tree "$APP_REF" "$path" | awk '{print $3}')"
+          done
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_PUBLIC_REF"
+          for path in third-party/mtproto-engine third-party/td/td; do
+            test "$(git -C "submodules/telegram-ios/$path" rev-parse HEAD)" = "$(git -C submodules/telegram-ios ls-tree "$IOS_PUBLIC_REF" "$path" | awk '{print $3}')"
+          done
+          git diff --ignore-submodules --exit-code -- .
+          app="$(realpath packages/TelegramHost/.build/debug/Telegram)"
+          test -x "$app"; test -x "$(dirname "$app")/DocumentService"
+          sha256sum "$app" "$(dirname "$app")/DocumentService" >> proof/provenance.txt
+          printf 'TG_APP=%s\n' "$app" >> "$GITHUB_ENV"
+          df -h; free -h
+      - name: Run native X11 sample window and input
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/core-xprojects/calls/build/x64/lib:$GITHUB_WORKSPACE/packages/Loom/Devkit/gpui/target/release${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          ldd "$TG_APP" | tee proof/ldd.txt
+          if grep -q 'not found' proof/ldd.txt; then exit 1; fi
+          mkdir -p "$RUNNER_TEMP/sample-files" "$RUNNER_TEMP/sample-window-profile" "$RUNNER_TEMP/sample-window-home/runtime"
+          chmod 700 "$RUNNER_TEMP/sample-window-home/runtime"
+          export HOME="$RUNNER_TEMP/sample-window-home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_RUNTIME_DIR="$HOME/runtime"
+          export TG_OFFLINE_SEED_MESSAGES=1 GPUI_RENDERER=cpu XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8
+          unset WAYLAND_DISPLAY
+          timeout 180s dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' bash -euo pipefail -c '
+            openbox --sm-disable > proof/window-manager.log 2>&1 &
+            wm_pid=$!
+            sleep 1
+            kill -0 "$wm_pid"
+            "$TG_APP" --root "$RUNNER_TEMP/sample-window-profile" --sample "$RUNNER_TEMP/sample-files" --open chat.screen --peer 7770002 --day --size 1200x800 > proof/window.log 2>&1 &
+            app_pid=$!
+            trap "kill $app_pid $wm_pid 2>/dev/null || true; wait $app_pid $wm_pid 2>/dev/null || true" EXIT
+            id=""
+            for pass in $(seq 1 90); do
+              kill -0 "$app_pid"
+              if grep -Fq "OfflineAccountSeed: switched to the offline account" proof/window.log; then
+                mapfile -t wins < <(xdotool search --all --onlyvisible --pid "$app_pid" --name "^Telegram" 2>/dev/null || true)
+                if [[ ${#wins[@]} == 1 ]]; then id=${wins[0]}; break; fi
+              fi
+              sleep 1
+            done
+            test -n "$id"
+            test "$(xdotool getwindowpid "$id")" = "$app_pid"
+            test "$(readlink -f "/proc/$app_pid/exe")" = "$TG_APP"
+            { printf "PID=%s WID=%s\n" "$app_pid" "$id"; readlink -f "/proc/$app_pid/exe"; sha256sum "/proc/$app_pid/exe"; xprop -id "$id" _NET_WM_PID WM_NAME; xdotool getwindowgeometry "$id"; } > proof/window-process.txt
+            xdotool windowactivate --sync "$id"
+            sleep 3
+            import -window "$id" proof/window-before.png
+            tesseract proof/window-before.png proof/window-before-ocr --psm 11
+            grep -Eiq "Alice" proof/window-before-ocr.txt
+            read -r width height < <(xdotool getwindowgeometry --shell "$id" | awk -F= "/^WIDTH=/{w=\$2}/^HEIGHT=/{h=\$2}END{print w,h}")
+            xdotool mousemove --window "$id" "$((width*3/4))" "$((height-26))" click 1
+            xdotool type --clearmodifiers --delay 50 "offline QA draft"
+            sleep 2
+            kill -0 "$app_pid"
+            import -window "$id" proof/window-after-draft.png
+            tesseract proof/window-after-draft.png proof/window-after-draft-ocr --psm 11
+            grep -Eiq "offline[[:space:]]+QA[[:space:]]+draft" proof/window-after-draft-ocr.txt
+            xdotool key --clearmodifiers ctrl+a BackSpace
+            xdotool key --clearmodifiers ctrl+q
+            for i in $(seq 1 15); do kill -0 "$app_pid" 2>/dev/null || break; sleep 1; done
+            if kill -0 "$app_pid" 2>/dev/null; then echo "HOLD: app did not quit"; exit 1; fi
+            wait "$app_pid"
+            sha256sum proof/window-*.png
+            grep -Ei "Drawing the window on the processor|llvmpipe|lavapipe|adapter|vulkan|renderer" proof/window.log > proof/renderer.txt || true
+            printf "%s\n" "Native X11 sample opened Alice and typed an unsent test draft; issued clear and quit, exit verified. OCR requires visual review. No candidate, real account, network, physical hardware or full-platform proof claimed." > proof/window-steps.txt
+          '
+      - name: Full app sample semantic tree
+        if: always() && env.TG_APP != ''
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/core-xprojects/calls/build/x64/lib:$GITHUB_WORKSPACE/packages/Loom/Devkit/gpui/target/release${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          mkdir -p "$RUNNER_TEMP/sample-cli-profile" "$RUNNER_TEMP/sample-cli-home/runtime" "$RUNNER_TEMP/sample-files"
+          chmod 700 "$RUNNER_TEMP/sample-cli-home/runtime"
+          export HOME="$RUNNER_TEMP/sample-cli-home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_RUNTIME_DIR="$HOME/runtime"
+          export TG_OFFLINE_SEED_MESSAGES=1 GPUI_RENDERER=cpu
+          timeout 120s dbus-run-session -- xvfb-run -a "$TG_APP" --root "$RUNNER_TEMP/sample-cli-profile" --sample "$RUNNER_TEMP/sample-files" --day --size 1100x800 --wait 7 --wait 2 --wait 2 --shot "$PWD/proof/sample.png" --tree "$PWD/proof/sample-tree.json" 2>&1 | tee proof/sample.log
+          test -s proof/sample.png; test -s proof/sample-tree.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          tree=json.loads(Path('proof/sample-tree.json').read_bytes())
+          assert isinstance(tree,list) and tree, 'empty app tree'
+          assert any(x.get('id')=='header-compose' and x.get('visible') for x in tree), 'sample chat list not opened'
+          print('Verified actual full app sample chat list; no candidate or feature test claimed')
+          PY
+      - name: Upload bounded proof
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-host-64ca34ee-proof
+          path: proof/
+          if-no-files-found: warn
+          retention-days: 3
