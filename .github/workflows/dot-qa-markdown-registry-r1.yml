@@ -1,0 +1,134 @@
+name: Markdown formula registry native validation
+on:
+  push:
+    branches: [dot-qa-markdown-registry-r1]
+permissions:
+  contents: read
+env:
+  BASE: 8cff99a511807a3063f0e47c2554ab99f12d85ad
+  CANDIDATE: bb228575e72dd9a6b3fed6e40a25340661efa071
+  SWIFT_IMAGE: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+  SOURCE_PATH: packages/DocumentXPC/Sources/DocumentTextCore/DocumentMarkdownPreparation.swift
+  TEST_PATH: packages/DocumentXPC/Tests/DocumentTextCoreTests/DocumentMarkdownPreparationTests.swift
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        revision:
+          - label: baseline
+            sha: 8cff99a511807a3063f0e47c2554ab99f12d85ad
+            source: cf76232d812c182b5f03c0d310acd2028e51bc23
+            tests: 0ac97d91178f1a3d3d24b148f2587c9a4731068f
+            count: 98
+          - label: candidate
+            sha: bb228575e72dd9a6b3fed6e40a25340661efa071
+            source: b18068783501977db9589db9f0f85bba5debfabb
+            tests: 92790f47a03207dc24371a35d8759cc94b5a340c
+            count: 100
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: diagnostics
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: larrymandes/telegram-macos
+          ref: ${{ matrix.revision.sha }}
+          persist-credentials: false
+          path: source
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Verify immutable revision and parser sources
+        working-directory: source
+        env:
+          EXPECTED_SHA: ${{ matrix.revision.sha }}
+          EXPECTED_SOURCE: ${{ matrix.revision.source }}
+          EXPECTED_TESTS: ${{ matrix.revision.tests }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD:$SOURCE_PATH)" = "$EXPECTED_SOURCE"
+          test "$(git hash-object --no-filters "$SOURCE_PATH")" = "$EXPECTED_SOURCE"
+          test "$(git rev-parse HEAD:$TEST_PATH)" = "$EXPECTED_TESTS"
+          test "$(git hash-object --no-filters "$TEST_PATH")" = "$EXPECTED_TESTS"
+          test "$(git rev-parse HEAD:tools/test-linux-parsers)" = c4605d79bf8ca3bcc6df35e6639374290e877b10
+          test -z "$(git status --porcelain --untracked-files=no)"
+          loom=$(git rev-parse HEAD:packages/Loom)
+          test "$loom" = fb400507b4e70264100d06f407308a78361f4046
+          printf 'app=%s\nsource=%s\ntest=%s\nLoom=%s\n' "$EXPECTED_SHA" "$EXPECTED_SOURCE" "$EXPECTED_TESTS" "$loom"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          for try in 1 2 3 4; do
+            git submodule update --init --depth 1 -- packages/Loom && break
+            [ "$try" != 4 ] || exit 1
+            sleep $((try * 10))
+          done
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$loom"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          if [[ "$RUNNER_OS" == Linux ]]; then docker pull --quiet "$SWIFT_IMAGE"; fi
+      - name: Run exact official parser suite and verify xUnit
+        working-directory: source
+        env:
+          PHASE: ${{ matrix.revision.label }}
+          EXPECTED_COUNT: ${{ matrix.revision.count }}
+        run: bash ../diagnostics/.ci/markdown-suite.sh
+      - name: Preserve raw evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: markdown-${{ matrix.os }}-${{ matrix.revision.label }}
+          path: source/evidence/
+          if-no-files-found: warn
+  benchmark:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Exact Release parser comparison, with equivalence first
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
+          mkdir -p markdown-proof
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            docker pull --quiet "$SWIFT_IMAGE"
+            lscpu | tee markdown-proof/cpu.txt
+            free -m | tee markdown-proof/memory.txt
+            docker run --rm --network none --user "$(id -u):$(id -g)" --env HOME=/tmp --volume "$PWD:$PWD" --workdir "$PWD" "$SWIFT_IMAGE" python3 .ci/markdown-bench/compare.py --repo . --out markdown-proof | tee markdown-proof/console.log
+          else
+            powershell.exe -NoProfile -Command 'Get-CimInstance Win32_Processor | Format-List Name,NumberOfCores,NumberOfLogicalProcessors; Get-CimInstance Win32_ComputerSystem | Format-List TotalPhysicalMemory' | tee markdown-proof/machine.txt
+            python .ci/markdown-bench/compare.py --repo . --out markdown-proof | tee markdown-proof/console.log
+          fi
+      - name: Preserve full comparison evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: markdown-benchmark-${{ matrix.os }}
+          path: markdown-proof/
+          if-no-files-found: warn
