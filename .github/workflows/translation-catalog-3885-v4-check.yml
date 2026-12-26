@@ -1,0 +1,285 @@
+name: OnDeviceSpeech 3885 native verification
+on:
+  push:
+    branches: [ci-translation-catalog-3885-v4]
+    paths: ['.github/workflows/translation-catalog-3885-v4-check.yml']
+permissions: {}
+concurrency:
+  group: translation-catalog-3885-v4-native
+  cancel-in-progress: false
+env:
+  PYTHONUTF8: '1'
+  GIT_TERMINAL_PROMPT: '0'
+  SOURCE: e0e2f0f09fe7e2d117a492c33f0e5573cd336d4a
+  BASE: 0552e62131d786b919a1ee98dafa25e276e9369f
+  TREE: ee1cd94c6d2a9ba210c31a2fa0a2c7da54663fc6
+  LOOM_PIN: d0e471f7903f220df2f627db5e064f20bb78bab8
+  IOS_GITLINK: 32c67f0439d687ab81fb288ec40ca7df5f9d5e8b
+  PUBLIC_IOS: d97259c9d03100d284a1a1fe1da3428795872cfc
+  MTPROTO: 21baadcd1cf22e088d8310c0d86767efb5abff77
+jobs:
+  test:
+    if: ${{ github.repository == 'larrymandes/telegram-macos' && github.ref == 'refs/heads/ci-translation-catalog-3885-v4' && github.event.repository.private == false && toJSON(github.event.repository.private) == 'false' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Anonymous exact source checkout
+        id: source
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then WORK=C:/a3885; else WORK="$RUNNER_TEMP/a3885"; fi
+          APP_DIR="$WORK/app"
+          LOG="$WORK/test.log"
+          mkdir -p "$APP_DIR"
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git init "$APP_DIR"
+          git -C "$APP_DIR" -c credential.helper= -c http.extraHeader= fetch --depth 2 https://github.com/larrymandes/telegram-macos.git "$SOURCE"
+          git -C "$APP_DIR" checkout --detach FETCH_HEAD
+          cd "$APP_DIR"
+          [[ $(git rev-parse HEAD) == "$SOURCE" ]]
+          [[ $(git rev-parse HEAD^) == "$BASE" ]]
+          [[ $(git rev-parse HEAD^{tree}) == "$TREE" ]]
+          expected=$(printf '%s\n' \
+            packages/OnDeviceSpeech/Sources/TranslationLanguages/Translate.swift \
+            packages/OnDeviceSpeech/Tests/TranslationLanguagesTests/TranslateLanguageCodeTests.swift \
+            tools/lint-swift-size.baseline.json | LC_ALL=C sort)
+          actual=$(git diff --name-only "$BASE" HEAD | tr -d '\r' | LC_ALL=C sort)
+          [[ "$actual" == "$expected" ]]
+          git diff --stat "$BASE" HEAD
+          [[ $(git rev-parse "HEAD:packages/OnDeviceSpeech/Sources/TranslationLanguages/Translate.swift") == 9cc67b3267c983153e10efae9e2b16a2a1db38b5 ]]
+          [[ $(git rev-parse "HEAD:packages/OnDeviceSpeech/Tests/TranslationLanguagesTests/TranslateLanguageCodeTests.swift") == 13e07ca32c3b6dcff85d2cc5000f0fd2f94c16d1 ]]
+          [[ $(git rev-parse "HEAD:tools/lint-swift-size.baseline.json") == dcafb7cbbb7caf0ea0b0621fe5a357277e2e2ca6 ]]
+          git config --local submodule.packages/Loom.url https://github.com/TelegramMessenger/Loom.git
+          git -c credential.helper= -c http.extraHeader= submodule update --init --depth 1 -- packages/Loom
+          git -c credential.helper= -c http.extraHeader= clone --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout --detach "$PUBLIC_IOS"
+          git -C submodules/telegram-ios config --local submodule.third-party/mtproto-engine.url https://github.com/TelegramMessenger/mtproto-engine.git
+          git -C submodules/telegram-ios -c credential.helper= -c http.extraHeader= submodule update --init -- third-party/mtproto-engine
+          printf 'WORK=%s\nAPP_DIR=%s\nLOG=%s\n' "$WORK" "$APP_DIR" "$LOG" >> "$GITHUB_ENV"
+      - name: Verify all source and engine pins
+        run: |
+          set -euo pipefail
+          cd "$APP_DIR"
+          [[ $(git rev-parse HEAD) == "$SOURCE" ]]
+          [[ $(git rev-parse HEAD^{tree}) == "$TREE" ]]
+          [[ $(git ls-tree HEAD packages/Loom | awk '{print $3}') == "$LOOM_PIN" ]]
+          [[ $(git ls-tree HEAD submodules/telegram-ios | awk '{print $3}') == "$IOS_GITLINK" ]]
+          [[ $(git -C packages/Loom rev-parse HEAD) == "$LOOM_PIN" ]]
+          [[ $(git -C submodules/telegram-ios rev-parse HEAD) == "$PUBLIC_IOS" ]]
+          [[ $(git -C submodules/telegram-ios/third-party/mtproto-engine rev-parse HEAD) == "$MTPROTO" ]]
+          phase=pre
+          for d in . packages/Loom submodules/telegram-ios submodules/telegram-ios/third-party/mtproto-engine; do
+            printf '%s raw tracked-status diagnostic: %s\n' "$phase" "$d"
+            git -C "$d" status --porcelain=v2 --untracked-files=no --ignore-submodules=none
+          done
+          git diff --cached --exit-code --name-status --ignore-submodules=none HEAD -- .
+          git diff --exit-code --name-status --ignore-submodules=untracked HEAD -- . ':(exclude)submodules/telegram-ios'
+          [[ $(git status --porcelain=v1 --untracked-files=no --ignore-submodules=untracked | tr -d '\r') == ' M submodules/telegram-ios' ]]
+          for d in packages/Loom submodules/telegram-ios submodules/telegram-ios/third-party/mtproto-engine; do
+            git -C "$d" diff --cached --exit-code --name-status --ignore-submodules=none HEAD -- .
+            git -C "$d" diff --exit-code --name-status --ignore-submodules=untracked HEAD -- .
+            [[ -z $(git -C "$d" status --porcelain=v1 --untracked-files=no --ignore-submodules=untracked) ]]
+          done
+          [[ $(git -C submodules/telegram-ios ls-tree HEAD third-party/mtproto-engine | awk '{print $3}') == "$MTPROTO" ]]
+          expected_submodules=$(printf '%s\t%s\t%s\n' \
+            packages/Loom "$LOOM_PIN" "$LOOM_PIN" \
+            submodules/telegram-ios "$IOS_GITLINK" "$PUBLIC_IOS" \
+            submodules/telegram-ios/third-party/mtproto-engine "$MTPROTO" "$MTPROTO" | LC_ALL=C sort)
+          initialized=$(git submodule foreach --recursive --quiet 'printf "%s\t%s\t%s\n" "$displaypath" "$sha1" "$(git rev-parse HEAD)"' | tr -d '\r' | LC_ALL=C sort)
+          printf '%s initialized (path / recorded / actual):\n%s\n' "$phase" "$initialized"
+          [[ "$initialized" == "$expected_submodules" ]]
+          git submodule status --recursive | tr -d '\r' | sed 's/ (.*)$//' > "$WORK/$phase-submodules.txt"
+          if [[ "$phase" == post ]]; then cmp "$WORK/pre-submodules.txt" "$WORK/post-submodules.txt"; fi
+          for d in . packages/Loom submodules/telegram-ios submodules/telegram-ios/third-party/mtproto-engine; do
+            printf '%s nonignored untracked paths: %s\n' "$phase" "$d"
+            untracked=$(git -C "$d" ls-files --others --exclude-standard | tr -d '\r')
+            if [[ -n "$untracked" ]]; then
+              printf '%s\n' "$untracked" | sed -n '1,100p'
+              echo 'Unexpected nonignored path(s); inspect before claiming exact source identity.' >&2
+              exit 1
+            fi
+          done
+          printf 'Tracked source/index and exact initialized gitlinks verified (%s); no unexpected nonignored untracked paths.\n' "$phase"
+          git log -1 --format='Source %H tree %T parent %P'
+          git diff --submodule=short HEAD -- submodules/telegram-ios
+          printf 'Loom=%s\nRecorded iOS gitlink=%s\nPublic iOS fixture=%s\nMTProto=%s\n' "$LOOM_PIN" "$IOS_GITLINK" "$PUBLIC_IOS" "$MTPROTO"
+          if [[ "$RUNNER_OS" == Windows ]]; then PY=python; else PY=python3; fi
+          "$PY" -c 'import json; assert "OnDeviceSpeech" in json.load(open("tools/test-linux-packages.json"))["engine"]'
+      - name: Windows Swift 6.4.4
+        if: runner.os == 'Windows'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: 'OptionsInstallAssertsToolchain=0 OptionsInstallNoAssertsToolchain=1'
+      - name: Windows XCTest runtime discovery
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          swift --version
+          if (-not (Get-Command XCTest.dll -ErrorAction SilentlyContinue) -and $env:SDKROOT -and (Test-Path $env:SDKROOT)) {
+            $dlls = @(Get-ChildItem -Path $env:SDKROOT -Filter XCTest.dll -Recurse -File)
+            foreach ($dir in ($dlls.DirectoryName | Sort-Object -Unique)) {
+              $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+      - name: Windows actual package
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          cd "$APP_DIR"
+          rustup toolchain install 1.96.1 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.96.1
+          swift --version
+          rustc --version
+          python -B tools/engine/stage.py C:/e
+          (cd C:/e && cargo build --locked --release --manifest-path native/Cargo.toml)
+          export TELEGRAM_ENGINE=C:/e
+          unset ON_DEVICE_SPEECH_CORPUS
+          swift test --package-path packages/OnDeviceSpeech --scratch-path C:/b -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH 2>&1 | tee "$LOG"
+      - name: Linux actual package with network-disabled test
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.96.1 --profile minimal
+          mkdir -p "$WORK/home"
+          docker build -t translation-catalog-3885-swift - <<'DOCKER'
+          FROM swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 git ca-certificates curl build-essential pkg-config libasound2-dev zlib1g-dev && rm -rf /var/lib/apt/lists/*
+          DOCKER
+          common=(--rm --user "$(id -u):$(id -g)" -v "$WORK:/work" -e HOME=/work/home -w /work/app)
+          docker run "${common[@]}" -v "$HOME/.cargo:/cargo" -v "$HOME/.rustup:/rustup" -e CARGO_HOME=/cargo -e RUSTUP_HOME=/rustup -e RUSTUP_TOOLCHAIN=1.96.1 translation-catalog-3885-swift bash -ec '
+            export PATH=/cargo/bin:$PATH
+            swift --version; rustc --version
+            python3 -B tools/engine/stage.py /work/e
+            cd /work/e
+            cargo build --locked --release --manifest-path native/Cargo.toml
+          '
+          docker run "${common[@]}" --network none -e TELEGRAM_ENGINE=/work/e translation-catalog-3885-swift bash -euo pipefail -c '
+            unset ON_DEVICE_SPEECH_CORPUS
+            swift test --package-path packages/OnDeviceSpeech --scratch-path /work/b 2>&1 | tee /work/test.log
+          '
+      - name: Verify post-build source identity
+        if: ${{ always() && steps.source.outcome == 'success' }}
+        run: |
+          set -eEuo pipefail
+          trap 'printf "Verification shell failed at line %s\n" "$LINENO" >&2' ERR
+          cd "$APP_DIR"
+          [[ $(git rev-parse HEAD) == "$SOURCE" ]]
+          [[ $(git rev-parse HEAD^{tree}) == "$TREE" ]]
+          [[ $(git rev-parse HEAD^) == "$BASE" ]]
+          [[ $(git ls-tree HEAD packages/Loom | awk '{print $3}') == "$LOOM_PIN" ]]
+          [[ $(git ls-tree HEAD submodules/telegram-ios | awk '{print $3}') == "$IOS_GITLINK" ]]
+          [[ $(git -C packages/Loom rev-parse HEAD) == "$LOOM_PIN" ]]
+          [[ $(git -C submodules/telegram-ios rev-parse HEAD) == "$PUBLIC_IOS" ]]
+          [[ $(git -C submodules/telegram-ios/third-party/mtproto-engine rev-parse HEAD) == "$MTPROTO" ]]
+          phase=post
+          for d in . packages/Loom submodules/telegram-ios submodules/telegram-ios/third-party/mtproto-engine; do
+            printf '%s raw tracked-status diagnostic: %s\n' "$phase" "$d"
+            git -C "$d" status --porcelain=v2 --untracked-files=no --ignore-submodules=none
+          done
+          git diff --cached --exit-code --name-status --ignore-submodules=none HEAD -- .
+          git diff --exit-code --name-status --ignore-submodules=untracked HEAD -- . ':(exclude)submodules/telegram-ios'
+          [[ $(git status --porcelain=v1 --untracked-files=no --ignore-submodules=untracked | tr -d '\r') == ' M submodules/telegram-ios' ]]
+          for d in packages/Loom submodules/telegram-ios submodules/telegram-ios/third-party/mtproto-engine; do
+            git -C "$d" diff --cached --exit-code --name-status --ignore-submodules=none HEAD -- .
+            git -C "$d" diff --exit-code --name-status --ignore-submodules=untracked HEAD -- .
+            [[ -z $(git -C "$d" status --porcelain=v1 --untracked-files=no --ignore-submodules=untracked) ]]
+          done
+          [[ $(git -C submodules/telegram-ios ls-tree HEAD third-party/mtproto-engine | awk '{print $3}') == "$MTPROTO" ]]
+          expected_submodules=$(printf '%s\t%s\t%s\n' \
+            packages/Loom "$LOOM_PIN" "$LOOM_PIN" \
+            submodules/telegram-ios "$IOS_GITLINK" "$PUBLIC_IOS" \
+            submodules/telegram-ios/third-party/mtproto-engine "$MTPROTO" "$MTPROTO" | LC_ALL=C sort)
+          initialized=$(git submodule foreach --recursive --quiet 'printf "%s\t%s\t%s\n" "$displaypath" "$sha1" "$(git rev-parse HEAD)"' | tr -d '\r' | LC_ALL=C sort)
+          printf '%s initialized (path / recorded / actual):\n%s\n' "$phase" "$initialized"
+          [[ "$initialized" == "$expected_submodules" ]]
+          git submodule status --recursive | tr -d '\r' | sed 's/ (.*)$//' > "$WORK/$phase-submodules.txt"
+          if [[ "$phase" == post ]]; then cmp "$WORK/pre-submodules.txt" "$WORK/post-submodules.txt"; fi
+          for d in . packages/Loom submodules/telegram-ios submodules/telegram-ios/third-party/mtproto-engine; do
+            printf '%s nonignored untracked paths: %s\n' "$phase" "$d"
+            untracked=$(git -C "$d" ls-files --others --exclude-standard | tr -d '\r')
+            if [[ -n "$untracked" ]]; then
+              printf '%s\n' "$untracked" | sed -n '1,100p'
+              echo 'Unexpected nonignored path(s); inspect before claiming exact source identity.' >&2
+              exit 1
+            fi
+          done
+          printf 'Tracked source/index and exact initialized gitlinks verified (%s); no unexpected nonignored untracked paths.\n' "$phase"
+      - name: Strict raw XCTest evidence
+        if: ${{ always() && steps.source.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cd "$APP_DIR"
+          if [[ "$RUNNER_OS" == Windows ]]; then PY=python; else PY=python3; fi
+          "$PY" - "$LOG" <<'PY'
+          import sys, re, hashlib
+          from pathlib import Path
+          from collections import Counter
+          expected=Counter()
+          excluded={'BarcodeRecognitionTests.swift','SubjectLiftingTests.swift','TestBootstrap.swift'}
+          for f in sorted(Path('packages/OnDeviceSpeech/Tests').rglob('*.swift')):
+              if f.name in excluded: continue
+              src=f.read_text(encoding='utf-8-sig')
+              methods=re.findall(r'^\s*func\s+(test\w+)\s*\(',src,re.M)
+              if not methods: continue
+              assert re.search(r'^\s*(?:final\s+)?class\s+'+re.escape(f.stem)+r'\s*:\s*XCTestCase\s*\{',src,re.M),f
+              expected.update(f.stem+'.'+x for x in methods)
+          assert len(expected)==48 and all(n==1 for n in expected.values())
+          assert hashlib.sha256(('\n'.join(sorted(expected))+'\n').encode()).hexdigest()=='1a72152d7e16653b2506e3d85c87d239192bac256898d69641652dc55af46fff'
+          raw=Path(sys.argv[1]).read_text(encoding='utf-8-sig',errors='replace')
+          raw=re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]','',raw)
+          found=re.findall(r"^\s*Test Case '([^']+)' (started|passed|failed|skipped)\b",raw,re.M)
+          def canonical(n):
+              objc=re.fullmatch(r'-\[(?:\w+\.)?(\w+) (test\w+)\]',n)
+              dots=re.fullmatch(r'(?:\w+\.)?(\w+)\.(test\w+)',n)
+              assert objc or dots,n
+              return '.'.join((objc or dots).groups())
+          def take(status):
+              return Counter(canonical(n) for n,v in found if v==status)
+          skips=Counter({'SpeechRecognitionTests.testPublicModelsRecognizeAPublicRecording':1,'SpeechRecognitionTests.testRecordedSpeechMatchesTheKnownTranscripts':1})
+          assert not take('failed') and take('skipped')==skips,take('skipped')
+          assert take('started')==expected,(expected-take('started'),take('started')-expected)
+          assert take('passed')==expected-skips,(expected-skips-take('passed'),take('passed')-(expected-skips))
+          summaries=re.findall(r"Test Suite 'All tests' passed at [^\n]+\n\s*Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures? \((\d+) unexpected\)",raw)
+          assert summaries, 'No successful All tests summary'
+          counts=[(int(total),int(skipped or '0'),int(failed),int(unexpected)) for total,skipped,failed,unexpected in summaries]
+          assert all(failed==0 and unexpected==0 for _,_,failed,unexpected in counts),counts
+          assert sum(total for total,_,_,_ in counts)==48 and sum(skipped for _,skipped,_,_ in counts)==2,counts
+          print('All tests summary totals:',counts)
+          for c in skips: assert len(re.findall(r'^.*'+re.escape(c)+r'\s*: Test skipped - ON_DEVICE_SPEECH_CORPUS is not set\s*$',raw,re.M))==1,c
+          print('Verified: 48 distinct cases started; 46 passed, 2 explicitly named corpus cases skipped, no failures.')
+          for c in sorted(skips): print('Expected corpus skip:',c)
+          assert take('passed')['TranslateLanguageCodeTests.testDefaultDetectionLanguageCodesKeepTheirOrderAndAliases']==1
+          print('Translation regression passed.')
+          PY
+      - name: Swift deletion ratchet and exact measured total
+        if: ${{ always() && steps.source.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cd "$APP_DIR"
+          if [[ "$RUNNER_OS" == Windows ]]; then PY=python; else PY=python3; fi
+          ratchet_status=0
+          "$PY" -B tools/lint-swift-size --ci --json > "$WORK/ratchet.json" || ratchet_status=$?
+          "$PY" - "$WORK/ratchet.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          data=json.loads(Path(sys.argv[1]).read_bytes())
+          assert data['total']==1053770,data['total']
+          assert data['units']['packages/OnDeviceSpeech:sources']==4024
+          assert data['units']['packages/OnDeviceSpeech:tests']==1108
+          print('Verified Swift lines:',data['total'],'; OnDeviceSpeech source/test:',4024,1108)
+          print('Strict lint grown/new:',data['grown'],data['new'])
+          assert not data['grown'] and not data['new'],(data['grown'],data['new'])
+          PY
+          exit "$ratchet_status"
