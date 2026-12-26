@@ -1,0 +1,216 @@
+name: Native TelegramHost cached storage qualification R4
+on:
+  push:
+    branches: [dot-host-baseline-linux-r2]
+    paths: ['.github/workflows/dot-host-storage-cache-r4.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dot-host-baseline-linux
+  cancel-in-progress: false
+jobs:
+  storage:
+    if: github.repository == 'larrymandes/telegram-macos' && github.ref == 'refs/heads/dot-host-baseline-linux-r2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CACHE_KEY: host-linux-debug-swift644-2324f1142364aa9f1b33fb95eb5e62ffdf470545-3a3404d17fe4edf706da18a01c4537fdc6296fa9-d97259c9d03100d284a1a1fe1da3428795872cfc-3b4a30e2757e51a244804d46bc9820e19ef19e1e53a44c87fb2bdf2eac401672-19dc328a40bbd9e040c56975057061ecf40f26ba45474d8a3c068326c7b813ea
+      ARCHIVE_SHA: 19dc328a40bbd9e040c56975057061ecf40f26ba45474d8a3c068326c7b813ea
+      ARCHIVE_BYTES: '348298780'
+      BIN_SHA: 0a7e3f05fa44bd49d3ffab82f7fdacc0d1dc8fa0d25aebbaa6e7c007e6dce3c0
+      LAUNCHER_SHA: b8db9903f67241c74d16572fb5f4dffea79317578dc1fba57daa7d1106d1c58a
+      WEBKIT_SHA: 5817169e2a35f53da505f8289c33ccb41b3b9c09a4c8cc42f14b3b9c2c8296d3
+      APP_REF: 2324f1142364aa9f1b33fb95eb5e62ffdf470545
+      LOOM_REF: 3a3404d17fe4edf706da18a01c4537fdc6296fa9
+      IOS_PUBLIC_REF: d97259c9d03100d284a1a1fe1da3428795872cfc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare proof and identify exact own R2 cache
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r3-idle-proof"
+          {
+            echo "Own source-built R2 Debug package from run 51979742168; no source checkout, build or cache save"
+            echo "App: $APP_REF"; echo "Loom: $LOOM_REF"; echo "Public iOS substitute: $IOS_PUBLIC_REF"
+            echo "Swift: 6.4.4 (verified in producer run)"
+            echo "Exact cache: $CACHE_KEY"
+            uname -a; cat /etc/os-release
+            printf 'Runner image: %s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          } | tee "$RUNNER_TEMP/r3-idle-proof/provenance.txt"
+          test "$(uname -m)" = x86_64
+          . /etc/os-release
+          test "$ID" = ubuntu && test "$VERSION_ID" = 24.04
+      - name: Restore existing exact package (never build or save)
+        id: restored
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/Telegram-linux-x86_64.tar.gz
+          key: ${{ env.CACHE_KEY }}
+          fail-on-cache-miss: true
+      - name: Runtime tools only
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3 xvfb xauth openbox imagemagick xdotool x11-utils mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji tesseract-ocr tesseract-ocr-eng dbus-x11 libasound2t64 libpulse0 libpipewire-0.3-0t64 bubblewrap xdg-dbus-proxy libwebkit2gtk-4.1-0
+          dpkg-query -W -f='${Package} ${Version}\n' | sort > "$RUNNER_TEMP/r3-idle-proof/packages.txt"
+          df -h; free -h
+      - name: Verify archive and relocated package identity
+        env:
+          CACHE_HIT: ${{ steps.restored.outputs.cache-hit }}
+          MATCHED_KEY: ${{ steps.restored.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          test "$CACHE_HIT" = true
+          test "$MATCHED_KEY" = "$CACHE_KEY"
+          cd "$RUNNER_TEMP/r3-idle-proof"
+          archive="$RUNNER_TEMP/Telegram-linux-x86_64.tar.gz"
+          test -f "$archive" && test ! -L "$archive"
+          test "$(stat -c%s "$archive")" = "$ARCHIVE_BYTES"
+          printf '%s  %s\n' "$ARCHIVE_SHA" "$archive" | sha256sum -c -
+          sha256sum "$archive" > package.sha256
+          stat -c%s "$archive" > package-bytes.txt
+          python3 - "$archive" <<'PY'
+          import sys, tarfile
+          from pathlib import PurePosixPath
+          with tarfile.open(sys.argv[1]) as t:
+              seen = set()
+              for m in t.getmembers():
+                  p = PurePosixPath(m.name)
+                  assert p.parts and p.parts[0] == 'Telegram-linux-x86_64', m.name
+                  assert not p.is_absolute() and '..' not in p.parts, m.name
+                  assert m.isfile() or m.isdir(), m.name
+                  assert not m.issym() and not m.islnk() and not (m.mode & 0o6000), m.name
+                  assert str(p) not in seen, m.name
+                  seen.add(str(p))
+              assert seen
+          PY
+          mkdir "$RUNNER_TEMP/r3-package"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/r3-package" --no-same-owner --no-same-permissions
+          pack="$RUNNER_TEMP/r3-package/Telegram-linux-x86_64"
+          test -z "$(find "$pack" -type l -print -quit)"
+          test -x "$pack/Telegram" && test -x "$pack/Telegram.bin" && test -x "$pack/loom-webkit"
+          (
+            cd "$pack"
+            printf '%s  %s\n' "$LAUNCHER_SHA" Telegram "$BIN_SHA" Telegram.bin "$WEBKIT_SHA" loom-webkit | sha256sum -c -
+            sha256sum Telegram Telegram.bin loom-webkit
+          ) | tee packaged-binaries.sha256
+          env -u LD_LIBRARY_PATH ldd "$pack/Telegram.bin" | tee relocated-ldd.txt
+          env -u LD_LIBRARY_PATH ldd "$pack/loom-webkit" | tee relocated-webkit-ldd.txt
+          if grep -q 'not found' relocated*-ldd.txt; then exit 1; fi
+          for name in libswiftCore.so libloom_gpui.so libcall_engine.so; do
+            grep -F "$name => $pack/lib/$name " relocated-ldd.txt
+          done
+          printf 'TG_LAUNCHER=%s\nTG_EXE=%s\n' "$pack/Telegram" "$(realpath "$pack/Telegram.bin")" >> "$GITHUB_ENV"
+      - name: Stock offline sample global storage observation
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/r3-idle-proof"
+          cd "$proof"
+          raw="$RUNNER_TEMP/r4-unverified"
+          root="$RUNNER_TEMP/r4-storage-root"
+          home="$RUNNER_TEMP/r4-storage-home"
+          sample="$RUNNER_TEMP/r4-sample-files"
+          mkdir "$raw" "$root" "$home" "$sample"
+          mkdir -m 700 "$home/runtime"
+          printf '%s\n' 'PENDING (HOLD unless the final checks qualify): actual global Storage Usage feasibility only; not a product change or PR test.' > storage-result.txt
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          command -v ffmpeg
+          command -v ffprobe
+          convert -size 640x360 'gradient:#204a87-#ecd078' -strip -quality 90 "$sample/photo.jpg"
+          ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i 'testsrc2=size=640x360:rate=15' -t 3 -c:v libx264 -pix_fmt yuv420p -movflags +faststart -threads 1 "$sample/video.mp4"
+          test "$(identify -format '%m %wx%h' "$sample/photo.jpg")" = 'JPEG 640x360'
+          ffprobe -v error -show_entries stream=codec_name,width,height:format=duration -of json "$sample/video.mp4" > "$raw/video-check.json"
+          python3 - "$raw/video-check.json" <<'PY'
+          import json, sys
+          a=json.load(open(sys.argv[1]))
+          assert len(a['streams'])==1 and a['streams'][0]=={'codec_name':'h264','width':640,'height':360}, a
+          assert abs(float(a['format']['duration'])-3.0)<0.05, a
+          PY
+          test -s "$sample/photo.jpg" && test -s "$sample/video.mp4"
+          printf 'Synthetic media only (photo.jpg 640x360, video.mp4 H264 640x360 3s); bytes: %s %s\n' "$(stat -c%s "$sample/photo.jpg")" "$(stat -c%s "$sample/video.mp4")" | tee -a storage-result.txt
+          # The app itself seeds the stock offline account. No cache/index writes by this workflow.
+          # Output remains private to runner temp until route and sample identity checks pass.
+          env -i PATH=/usr/bin:/bin HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_CACHE_HOME="$home/cache" XDG_RUNTIME_DIR="$home/runtime" LANG=C.UTF-8 LC_ALL=C.UTF-8 GPUI_RENDERER=cpu XDG_SESSION_TYPE=x11 TG_OFFLINE_SEED_MESSAGES=1 TG_OFFLINE_SEED_ONLINE=1 \
+            timeout 150s dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' "$TG_LAUNCHER" --root "$root" --sample "$sample" --open storage.usage --day --size 1200x800 --wait 10 --wait 5 --wait 5 --shot "$raw/storage.png" --tree "$raw/storage-tree.json" 2>&1 | tee storage-app.log
+          grep -Fq 'OfflineAccountSeed: switched to the offline account' storage-app.log
+          test -s "$raw/storage.png" && test -s "$raw/storage-tree.json"
+          dims="$(identify -format '%wx%h' "$raw/storage.png")"
+          printf 'Storage screenshot dimensions: %s (logical 1200x800)\n' "$dims" | tee -a storage-result.txt
+          case "$dims" in 1200x800|2400x1600) ;; *) echo 'HOLD: unexpected screenshot dimensions'; exit 1;; esac
+          tesseract "$raw/storage.png" "$raw/ocr" --psm 11
+          python3 - "$raw" "$proof" <<'PY'
+          import json, pathlib, re, shutil, sys
+          raw, proof=map(pathlib.Path,sys.argv[1:])
+          tree=json.loads((raw/'storage-tree.json').read_bytes())
+          assert isinstance(tree,list) and tree and all(isinstance(n,dict) for n in tree), 'HOLD: invalid tree'
+          def visible(n):
+              f=n.get('frame')
+              return n.get('visible') is True and isinstance(f,list) and len(f)==4 and all(isinstance(x,(int,float)) for x in f) and f[2]>0 and f[3]>0
+          def nodes(i, only_visible=False):
+              return [n for n in tree if n.get('id')==i and (not only_visible or visible(n))]
+          def words(n):
+              return ' '.join(str(n.get(k,'')) for k in ('text','label'))
+          def normalized(s):
+              return ' '.join(s.split())
+          ocr=normalized((raw/'ocr.txt').read_text(errors='replace'))
+          title=any(visible(n) and re.search(r'\bStorage Usage\b',normalized(words(n)),re.I) for n in tree) or bool(re.search(r'\bStorage Usage\b',ocr,re.I))
+          # Exact stock document bfab63f1: limit and keep rows exist only in the global view.
+          # clear/cleared distinguishes real loaded data. These IDs and title exclude the QR page.
+          global_view=bool(nodes('limit') and nodes('keep.privateChats') and (nodes('clear') or nodes('cleared')))
+          if not (title and global_view):
+              print('HOLD: actual global Storage Usage could not be confirmed; unverified screenshot/tree NOT uploaded')
+              sys.exit(1)
+          for f in ('storage.png','storage-tree.json'):
+              shutil.copyfile(raw/f,proof/f)
+          # Rows are rendered only for nonzero category bytes in the stock document.
+          # Additionally require a concrete positive size text in each row from its visible descendant.
+          size_re=re.compile(r'(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:bytes?|[KMGT]i?B|B)\b',re.I)
+          def positive_sizes(s):
+              return [m.group(0) for m in size_re.finditer(normalized(s)) if float(m.group(1).replace(',','.'))>0]
+          def descendants(row):
+              path=row.get('path')
+              if not isinstance(path,str) or not path:
+                  return []
+              return [n for n in tree if visible(n) and isinstance(n.get('path'),str) and n['path'].startswith(path+'.')]
+          def row_sizes(row):
+              x,y,w,h=row['frame']
+              out=[]
+              for n in descendants(row):
+                  nx,ny,nw,nh=n['frame']
+                  if x+w/2<=nx+nw/2<=x+w and y<=ny+nh/2<=y+h:
+                      out.extend(positive_sizes(words(n)))
+              return sorted(set(out))
+          evidence={}
+          for i in ('category.photos','category.videos'):
+              r=nodes(i,True)
+              evidence[i]={'visible_rows':len(r),'positive_right_sizes':row_sizes(r[0]) if len(r)==1 else []}
+          clear=nodes('clear',True)
+          clear_sizes=[]
+          if len(clear)==1 and clear[0].get('disabled') is not True:
+              clear_sizes=sorted(set(v for n in clear+descendants(clear[0]) for v in positive_sizes(words(n))))
+          evidence['clear_positive_sizes']=clear_sizes
+          evidence['segments_present']=bool(nodes('segments'))
+          evidence['cleared_state_visible']=bool(nodes('cleared',True))
+          evidence['global_storage_usage']=True
+          print(json.dumps(evidence,ensure_ascii=False,indent=2))
+          qualify=all(evidence[i]['visible_rows']==1 and evidence[i]['positive_right_sizes'] for i in ('category.photos','category.videos')) and bool(clear_sizes) and evidence['segments_present']
+          status='QUALIFIED FOR NEXT DIAGNOSTIC ONLY (manual visual review still required): both real positive rows and clear shown.' if qualify else 'HOLD: actual global Storage Usage observed but the required two positive cache categories, clear amount and segments were not all verified.'
+          with (proof/'storage-result.txt').open('a') as f:
+              f.write('\n'+json.dumps(evidence,ensure_ascii=False,indent=2)+'\n'+status+'\n')
+          print(status)
+          if not qualify:
+              sys.exit(1)
+          PY
+      - name: Upload bounded storage diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-host-2324f114-cache-r4-storage-proof
+          path: ${{ runner.temp }}/r3-idle-proof/
+          if-no-files-found: warn
+          retention-days: 3
