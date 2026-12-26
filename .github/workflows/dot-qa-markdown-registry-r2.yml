@@ -1,0 +1,58 @@
+name: Markdown formula registry Release comparison R2
+on:
+  push:
+    branches: [dot-qa-markdown-registry-r2]
+permissions:
+  contents: read
+env:
+  BASE: 8cff99a511807a3063f0e47c2554ab99f12d85ad
+  CANDIDATE: bb228575e72dd9a6b3fed6e40a25340661efa071
+  SWIFT_IMAGE: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+  SOURCE_PATH: packages/DocumentXPC/Sources/DocumentTextCore/DocumentMarkdownPreparation.swift
+  TEST_PATH: packages/DocumentXPC/Tests/DocumentTextCoreTests/DocumentMarkdownPreparationTests.swift
+jobs:
+  benchmark:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Exact Release parser comparison, with equivalence first
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
+          mkdir -p markdown-proof
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            docker pull --quiet "$SWIFT_IMAGE"
+            printf 'FROM %s\nRUN apt-get update && apt-get install -y --no-install-recommends python3 git && rm -rf /var/lib/apt/lists/*\n' "$SWIFT_IMAGE" | docker build --pull=false -t markdown-swift-r2:local -
+            docker run --rm --network none markdown-swift-r2:local sh -ec 'python3 --version; git --version; swiftc --version'
+            lscpu | tee markdown-proof/cpu.txt
+            free -m | tee markdown-proof/memory.txt
+            docker run --rm --network none --user "$(id -u):$(id -g)" --env HOME=/tmp --volume "$PWD:$PWD" --workdir "$PWD" "markdown-swift-r2:local" python3 .ci/markdown-bench/compare.py --repo . --out markdown-proof | tee markdown-proof/console.log
+          else
+            powershell.exe -NoProfile -Command 'Get-CimInstance Win32_Processor | Format-List Name,NumberOfCores,NumberOfLogicalProcessors; Get-CimInstance Win32_ComputerSystem | Format-List TotalPhysicalMemory' | tee markdown-proof/machine.txt
+            python .ci/markdown-bench/compare.py --repo . --out markdown-proof | tee markdown-proof/console.log
+          fi
+      - name: Preserve full comparison evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: markdown-benchmark-${{ matrix.os }}
+          path: markdown-proof/
+          if-no-files-found: warn
