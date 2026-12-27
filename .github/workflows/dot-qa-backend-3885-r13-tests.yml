@@ -1,0 +1,696 @@
+# Activated by the coordinator after independent exact R13 baseline and source-pin review.
+# Historical exact pair only; not current upstream integration evidence.
+name: Native backend context candidate tests R13
+on:
+  push:
+    branches: [dot-qa-backend-3885-r2]
+    paths: ['.github/workflows/dot-qa-backend-3885-r13-tests.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dot-qa-backend-3885-r13-tests
+  cancel-in-progress: false
+jobs:
+  native:
+    name: One candidate, three real Linux XCTest roots, one shared native preparation
+    if: github.repository == 'larrymandes/telegram-macos' && github.ref == 'refs/heads/dot-qa-backend-3885-r2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      BASE_REF: adffc93f4d13e9fa9cd0cb963fbf77257a12116e
+      APP_REF: '22796afb725d43c4a0706d383faaaaa9dc43e827'
+      BASE_RUN: '52163992596'
+      BASE_JOB: '161303248767'
+      BASE_ARTIFACT_ID: '18000773418'
+      BASE_ARTIFACT_SHA256: '45b8a915e9e6ada628b045535fc81e5ff1c06717094fcef9e10be687a3881d99'
+      BASE_WORKFLOW_SHA: 'e1d0c0728600f87fa6c21995af6a6554a8a30059'
+      BASE_WORKFLOW_BLOB: '00cbbda6fe0a5df61fe49f4b59fd4b1ef1c73d7a'
+      LOOM_REF: 352b934c7837bc68d828ea7ca05b403dfac044e1
+      IOS_PRIVATE_GITLINK: 32c67f0439d687ab81fb288ec40ca7df5f9d5e8b
+      IOS_PUBLIC_REF: d97259c9d03100d284a1a1fe1da3428795872cfc
+      JOBS: '2'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Start elapsed workload deadline and prepare its evidence log
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          printf 'TEST_DEADLINE=%s\n' "$(( $(date +%s) + 325*60 ))" >> "$GITHUB_ENV"
+          : > "$RUNNER_TEMP/r13-budget-log.txt"
+          : > "$RUNNER_TEMP/r13-budget-hold.txt"
+          cat > "$RUNNER_TEMP/r13-budget.sh" <<'R13_BUDGET'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          script=$1 cap=$2 label=$3
+          begin=$(date +%s)
+          remaining=$((TEST_DEADLINE-begin))
+          if (( remaining <= 0 )); then
+            printf 'HOLD: budget exhausted before %s (deadline=%s).\n' "$label" "$TEST_DEADLINE" | tee -a "$RUNNER_TEMP/r13-budget-hold.txt"
+            exit 124
+          fi
+          seconds=$((cap*60 < remaining ? cap*60 : remaining))
+          printf 'step=%s start=%s cap_seconds=%s deadline=%s\n' "$label" "$begin" "$seconds" "$TEST_DEADLINE" >> "$RUNNER_TEMP/r13-budget-log.txt"
+          rc=0
+          timeout --signal=TERM --kill-after=20s "${seconds}s" env R13_BUDGET_GUARD="$script" bash --noprofile --norc -eo pipefail "$script" || rc=$?
+          printf 'step=%s finish=%s exit=%s\n' "$label" "$(date +%s)" "$rc" >> "$RUNNER_TEMP/r13-budget-log.txt"
+          if (( rc == 124 || rc == 137 )); then
+            printf 'HOLD: %s timeout or kill (exit=%s, cap_seconds=%s).\n' "$label" "$rc" "$seconds" | tee -a "$RUNNER_TEMP/r13-budget-hold.txt"
+          fi
+          exit "$rc"
+          R13_BUDGET
+      - name: Require an exact future candidate SHA and successful retained R13 baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${R13_BUDGET_GUARD:-}" != "$0" ]]; then exec bash "$RUNNER_TEMP/r13-budget.sh" "$0" 8 baseline-attestation; fi
+          set -euo pipefail
+          [[ "$APP_REF" =~ ^[0-9a-f]{40}$ && "$APP_REF" != "$BASE_REF" ]] || { echo 'HOLD: no exact independently verified direct-child candidate'; exit 1; }
+          [[ "$BASE_ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$BASE_ARTIFACT_SHA256" =~ ^[a-f0-9]{64}$ ]] || { echo 'HOLD: no independently verified retained R13 artifact pinned'; exit 1; }
+          test "$GITHUB_REPOSITORY" = larrymandes/telegram-macos
+          test "$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/dot-qa-backend-3885-r13-before.yml?ref=$BASE_WORKFLOW_SHA" --jq '.sha')" = "$BASE_WORKFLOW_BLOB"
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$BASE_JOB" > "$RUNNER_TEMP/r13-before-job.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BASE_RUN" > "$RUNNER_TEMP/r13-before-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BASE_RUN/artifacts?per_page=100" > "$RUNNER_TEMP/r13-before-artifacts.json"
+          python3 - <<'PYBASE'
+          import json, os, re
+          from pathlib import Path
+          tmp=Path(os.environ['RUNNER_TEMP'])
+          r=json.loads((tmp/'r13-before-run.json').read_text())
+          assert r['id']==int(os.environ['BASE_RUN']) and r['event']=='push' and r['status']=='completed' and r['conclusion']=='success'
+          assert r['head_sha']==os.environ['BASE_WORKFLOW_SHA'] and r['head_branch']=='dot-qa-backend-3885-r2'
+          assert r['path']=='.github/workflows/dot-qa-backend-3885-r13-before.yml'
+          assert r['run_attempt']==1 and r['repository']['full_name']==os.environ['GITHUB_REPOSITORY']
+          j=json.loads((tmp/'r13-before-job.json').read_text())
+          assert (j['id'],j['run_id'],j['run_attempt'],j['head_sha'],j['status'],j['conclusion'])==(int(os.environ['BASE_JOB']),r['id'],1,r['head_sha'],'completed','success')
+          # Verify the required named producing steps; optional permissions is intentionally separate.
+          required = ["Require explicit activation and attest the immutable R12 failure before any build","Select and verify exact Swift compiler","Tools and runtime","Verify bounded free cache headroom before expensive builds","Verify converter and exact public sources","Stage official engine","Resolve the staged full host's actual SwiftPM dependency graph before any heavy native build","Verify the real TelegramRust manifest selects the two exact link modes without recompiling","Source-build full app and helpers with bounded exact retry","Official exact Debug package (no route or smoke before retention)","Verify archive eligibility and free cache reserve for the baseline archive","Preserve bounded exact package before mock or native UI tests","Verify exact branch-scoped cache entry saved before QA","Build standalone driver and run named mock screens first","Native exact locally validated package sample and named AT-SPI routes","Upload bounded proof only (package remains branch-scoped cache)"]
+          for name in required:
+              step, = [s for s in j['steps'] if s['name']==name]
+              assert (step['status'],step['conclusion'])==('completed','success'), name
+          aa=json.loads((tmp/'r13-before-artifacts.json').read_text())['artifacts']
+          aa=[a for a in aa if a['name']=='backend-3885-r13-before-'+os.environ['BASE_REF'] and not a['expired']]
+          assert len(aa)==1 and 0<aa[0]['size_in_bytes']<100_000_000 and re.fullmatch(r'sha256:[a-f0-9]{64}',aa[0]['digest'])
+          a=aa[0]
+          assert a['id']==int(os.environ['BASE_ARTIFACT_ID']) and a['digest']=='sha256:'+os.environ['BASE_ARTIFACT_SHA256']
+          assert a['workflow_run']['id']==r['id'] and a['workflow_run']['head_sha']==r['head_sha']
+          (tmp/'r13-before-artifact-id').write_text(str(int(a['id'])))
+          (tmp/'r13-before-artifact-digest').write_text(a['digest'].split(':')[1])
+          PYBASE
+          id=$(cat "$RUNNER_TEMP/r13-before-artifact-id")
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/r13-before-proof.zip"
+          printf '%s  %s\n' "$(cat "$RUNNER_TEMP/r13-before-artifact-digest")" "$RUNNER_TEMP/r13-before-proof.zip" | sha256sum -c -
+          python3 - <<'PYPROOF'
+          import json, os, re, zipfile
+          from pathlib import Path
+          tmp=Path(os.environ['RUNNER_TEMP'])
+          with zipfile.ZipFile(tmp/'r13-before-proof.zip') as z:
+              def one(p):
+                  assert z.namelist().count(p)==1 and z.getinfo(p).file_size<1000000, p
+                  return z.read(p).decode().strip()
+              # Only the two successful source-build paths emitted by the pinned R13 producer qualify.
+              assert len(z.namelist()) == len(set(z.namelist())), 'duplicate proof paths'
+              prior = one('r12-sigsegv-prior.txt').splitlines()
+              assert prior[0] == "Verified R12 attempt 1 run 52141763017 job 161232132266 artifact 17997125627; steps 1-11 and upload 20 succeeded, source 12 failed, 13-19 skipped.", prior
+              attempts = one('build-attempts.txt').splitlines()
+              retry_note = "Exact previous SwiftPM/libdispatch SIGSEGV; retry official build.py once with --jobs 1 and one CPU, unchanged inputs/scratch; at most 60m within common budget"
+              initial = re.fullmatch(r'attempt=initial jobs=2 exit=([01]) affinity=(\d+),(\d+) remaining=-?\d+s', attempts[0])
+              assert initial and initial[2] != initial[3], attempts
+              if initial[1] == '0':
+                  assert len(attempts) == 1 and 'retry-gate.txt' not in z.namelist(), attempts
+                  packaging_mask, packaging_jobs = f'{initial[2]},{initial[3]}', 2
+              else:
+                  assert len(attempts) == 3 and attempts[1] == retry_note, attempts
+                  assert re.fullmatch(r'attempt=retry jobs=1 exit=0 affinity='+re.escape(initial[2])+r' remaining=-?\d+s', attempts[2]), attempts
+                  assert one('retry-gate.txt') in {'QUALIFIED exact SwiftPM/libdispatch SIGSEGV helper='+name for name in ('CallPartsService','CodeHighlightService')}
+                  packaging_mask, packaging_jobs = initial[2], 1
+              assert one('build-concurrency.txt').splitlines()[-1] == f'Packaging affinity after successful build={packaging_mask} jobs={packaging_jobs}'
+              assert one('package-exit.txt') == 'package_exit=0'
+              assert one('swift-version.txt').splitlines() == ['Swift version 6.4.4 (swift-6.4.4-RELEASE)', 'Target: x86_64-unknown-linux-gnu']
+              assert one('result.txt').startswith('QUALIFIED: exact package retained and both real-app routes qualified;')
+              assert one('cache-retention.txt').startswith('PASS: exact scoped cache entry exists;')
+              assert one('provenance.txt').splitlines()[:4]==['App: '+os.environ['BASE_REF'],'Loom: '+os.environ['LOOM_REF'],'Private iOS gitlink not used: '+os.environ['IOS_PRIVATE_GITLINK'],'Public iOS substitute: '+os.environ['IOS_PUBLIC_REF']]
+              assert one('graph/exit.txt')=='swiftpm_exit=0'
+              assert one('bridge/raw-helper-result.txt').startswith('Official source build exited 0. CallAudioService is executable:')
+              assert one('bridge/packaged-helper-result.txt').startswith('Official package contains the standalone audio helper;')
+              assert one('routes/driver-status.txt')=='PASS: both mock screens loaded by official named driver before actual app runs'
+              assert one('routes/retention-status.txt')=='retention_verified=1'
+              assert one('routes/packaged-post-route-check.txt')=='PASS: archive and all packaged-file SHA digests matched after native routes'
+              for route in ('profile','contacts'):
+                  assert one('routes/'+route+'/result.txt')==f'QUALIFIED exact packaged sample native AT-SPI {route} route; human screenshot review required. No live server/member-write or physical-device proof.'
+                  assert one('routes/'+route+'/exit-codes.txt')=='route_exit=0 tee_exit=0'
+              k=one('package-cache-key.txt'); h=one('package.sha256').split()[0]
+              prefix='host-linux-debug-swift644-'+'-'.join(os.environ[x] for x in ('BASE_REF','LOOM_REF','IOS_PRIVATE_GITLINK','IOS_PUBLIC_REF'))+'-'
+              assert re.fullmatch(re.escape(prefix)+r'[a-f0-9]{64}-'+re.escape(h),k) and re.fullmatch('[a-f0-9]{64}',h)
+              rows=json.loads(one('cache-saved.json'))['actions_caches']
+              entry,=[e for e in rows if e['key']==k and e['ref']==os.environ['GITHUB_REF'] and e['size_in_bytes']>0]
+              (tmp/'r13-before-cache-id').write_text(str(int(entry['id'])))
+              (tmp/'r13-before-cache-key').write_text(k)
+          PYPROOF
+          key=$(cat "$RUNNER_TEMP/r13-before-cache-key")
+          gh api -X GET "repos/$GITHUB_REPOSITORY/actions/caches" -f key="$key" -f ref="$GITHUB_REF" -f per_page=100 > "$RUNNER_TEMP/r13-before-cache.json"
+          KEY="$key" python3 - <<'PYCACHE'
+          import json, os
+          from pathlib import Path
+          rr=json.loads((Path(os.environ['RUNNER_TEMP'])/'r13-before-cache.json').read_text())['actions_caches']
+          assert len([r for r in rr if r.get('key')==os.environ['KEY'] and r.get('ref')==os.environ['GITHUB_REF'] and r.get('id')==int((Path(os.environ['RUNNER_TEMP'])/'r13-before-cache-id').read_text()) and r.get('size_in_bytes',0)>0])==1
+          PYCACHE
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 15
+        with:
+          repository: larrymandes/telegram-macos
+          ref: ${{ env.APP_REF }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify the direct official parent and all seven old and new blobs before tool setup
+        run: |
+          if [[ "${R13_BUDGET_GUARD:-}" != "$0" ]]; then exec bash "$RUNNER_TEMP/r13-budget.sh" "$0" 20 source-attestation; fi
+          set -euo pipefail
+          mkdir -p proof
+          cp "$RUNNER_TEMP/r13-before-artifact-id" "$RUNNER_TEMP/r13-before-artifact-digest" "$RUNNER_TEMP/r13-before-cache-key" proof/
+          test "$(git rev-parse HEAD)" = "$APP_REF"
+          git fetch --no-tags https://github.com/TelegramMessenger/telegram-macos.git '+refs/heads/loom:refs/remotes/r13-official/loom'
+          git merge-base --is-ancestor "$BASE_REF" refs/remotes/r13-official/loom
+          test "$(git show -s --format=%P HEAD)" = "$BASE_REF"
+          python3 - <<'PYBLOBS'
+          import os,subprocess
+          from pathlib import Path
+          b,a=os.environ['BASE_REF'],os.environ['APP_REF']
+          want={
+              'Telegram-Mac/packages-integration/hooks/LoomUIContextExtensions.swift':('38a64396ec3c5c615d77f003ecce47e602c3cb4d','9ed69128707dfab37bbfb4ede30f8089fd7286b5'),
+              'packages/AppWiring/Tests/AppWiringTests/DataWiringTests.swift':('5946edd20f3a77f5d6ff3afec5647531c9c7c997','a819a9572251bfc8aa79e2524f1b5374f1b69501'),
+              'packages/AppWiring/Tests/AppWiringTests/WiringHosts.swift':('582b50af3ca6832a9fcd389633a96f1051bcfe22','2dcf98d2d95f03c251acd3230a23a0aa05514211'),
+              'packages/TelegramCoreBackend/Sources/TelegramCoreBackend/LoomAppDataAccountHost.swift':('6f7205b90de0f76aa9afacbcce393e386bac473a','a4097b9e80714cd623eab7b29eeae6f04a8c7965'),
+              'packages/TelegramCoreBackend/Sources/TelegramEngineBackend/LoomAppDataAccountBackend.swift':('52e597238d7974833b7b44a42e9e133d56dbdfe9','81d3d83c9d9f6e884f89f4a8691b51ba3eaa71ac'),
+              'packages/TelegramCoreBackend/Sources/TelegramScreenBackend/LoomAccountScreens.swift':('4083c2a7fb0300ef4d690ece9c7dc7635b00ca4a','2af7f129903b17f7a36c654b705c5b74d8204c54'),
+              'packages/TelegramHost/Sources/TelegramStart/StartContext.swift':('5b8185ac3c832813cabaa36fd43605d183d00a23','8b6baa124df1e0f905c4f431295e01c5e1a019c9'),
+          }
+          def git(*args): return subprocess.check_output(['git',*args]).decode()
+          files=git('diff','--no-renames','--name-only','-z',b,a,'--').split('\0')[:-1]
+          assert len(files)==7 and set(files)==set(want), files
+          evidence=[]
+          for p,(old,new) in want.items():
+              for commit,blob in ((b,old),(a,new)):
+                  assert git('ls-tree',commit,'--',p)==f'100644 blob {blob}\t{p}\n',p
+              evidence.append(f'{p}\t{old}\t{new}')
+          ns=git('diff','--no-renames','--numstat',b,a,'--')
+          pairs=[line.split('\t',2) for line in ns.splitlines()]
+          assert len(pairs)==7 and (sum(int(x) for x,_,_ in pairs),sum(int(y) for _,y,_ in pairs))==(12,27),ns
+          Path('proof/verified-pair.txt').write_text(f'baseline={b}\ncandidate={a}\n'+'\n'.join(evidence)+'\n'+ns)
+          PYBLOBS
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        timeout-minutes: 25
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Select and verify exact Swift compiler
+        run: |
+          if [[ "${R13_BUDGET_GUARD:-}" != "$0" ]]; then exec bash "$RUNNER_TEMP/r13-budget.sh" "$0" 4 compiler; fi
+          set -euo pipefail
+          mkdir -p proof
+          bin="$HOME/swift-6.4.4-RELEASE-ubuntu24.04/usr/bin"
+          test -x "$bin/swift"
+          test -x "$bin/swiftc"
+          test -x "$bin/plutil"
+          export PATH="$bin:$PATH"
+          hash -r
+          for tool in swift swiftc plutil; do test "$(command -v "$tool")" = "$bin/$tool"; done
+          swift --version | tee proof/swift-version.txt
+          grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)' proof/swift-version.txt
+          swiftc --version
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
+          printf 'SWIFT_BIN=%s\n' "$bin" >> "$GITHUB_ENV"
+      - name: Tools and runtime
+        run: |
+          if [[ "${R13_BUDGET_GUARD:-}" != "$0" ]]; then exec bash "$RUNNER_TEMP/r13-budget.sh" "$0" 35 runtime-tools; fi
+          set -euo pipefail
+          mkdir -p proof
+          df -h; free -h
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ca-certificates curl git python3 clang-18 lld-18 lld llvm-18 cmake ninja-build meson nasm gperf make perl patch pkg-config gcc g++ libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwebkit2gtk-4.1-dev bubblewrap xdg-dbus-proxy binutils libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev xvfb xauth openbox imagemagick xdotool x11-utils mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji tesseract-ocr tesseract-ocr-eng dbus-x11
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install 1.96.1 --profile minimal
+          rustup default 1.100.0
+          rustc +1.100.0 --version | grep -Eq '^rustc 1\.100\.0 '
+          rustc +1.96.1 --version | grep -Eq '^rustc 1\.96\.1 '
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          test "$(command -v plutil)" = "$SWIFT_BIN/plutil"
+          pkg-config --exists 'webkit2gtk-4.1 >= 2.40' gtk+-3.0 javascriptcoregtk-4.1 libsoup-3.0
+          pkg-config --modversion webkit2gtk-4.1 gtk+-3.0 javascriptcoregtk-4.1 libsoup-3.0
+          swift --version; cargo --version; df -h; free -h
+          dpkg-query -W -f='${Package} ${Version}\n' | sort > proof/packages.txt
+          sha256sum proof/packages.txt
+      - name: Verify converter and exact public sources
+        run: |
+          if [[ "${R13_BUDGET_GUARD:-}" != "$0" ]]; then exec bash "$RUNNER_TEMP/r13-budget.sh" "$0" 45 sources; fi
+          set -euo pipefail
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          swift --version | grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)'
+          test "$(command -v plutil)" = "$SWIFT_BIN/plutil"
+          python3 -c 'import plistlib,pathlib; pathlib.Path("/tmp/tg-plutil-source.plist").write_bytes(plistlib.dumps({"ok":True}))'
+          plutil -convert binary1 -o /tmp/tg-plutil-binary.plist /tmp/tg-plutil-source.plist
+          python3 -c 'import plistlib,pathlib; b=pathlib.Path("/tmp/tg-plutil-binary.plist").read_bytes(); assert b.startswith(b"bplist00") and plistlib.loads(b)=={"ok":True}'
+          test "$(git rev-parse HEAD)" = "$APP_REF"
+          git config --global url."https://github.com/".insteadOf 'git@github.com:'
+          paths=(packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr)
+          git submodule update --init --jobs "$JOBS" -- "${paths[@]}"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_REF"
+          for path in "${paths[@]}"; do
+            expected=$(git ls-tree "$APP_REF" "$path" | awk '{print $3}')
+            actual=$(git -C "$path" rev-parse HEAD)
+            test "$actual" = "$expected"
+            printf '%s %s\n' "$path" "$actual"
+          done
+          test "$(git ls-tree "$APP_REF" submodules/telegram-ios | awk '{print $3}')" = "$IOS_PRIVATE_GITLINK"
+          git clone --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout --detach "$IOS_PUBLIC_REF"
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_PUBLIC_REF"
+          ipaths=(third-party/mtproto-engine third-party/td/td)
+          git -C submodules/telegram-ios submodule update --init -- "${ipaths[@]}"
+          for path in "${ipaths[@]}"; do
+            expected=$(git -C submodules/telegram-ios ls-tree "$IOS_PUBLIC_REF" "$path" | awk '{print $3}')
+            actual=$(git -C "submodules/telegram-ios/$path" rev-parse HEAD)
+            test "$actual" = "$expected"
+          done
+          { echo "Base: $BASE_REF"; echo "App candidate: $APP_REF"; echo "Pinned private iOS gitlink: $(git ls-tree "$APP_REF" submodules/telegram-ios | awk '{print $3}')"; echo "Loom: $LOOM_REF"; echo "Public iOS substitute: $IOS_PUBLIC_REF"; git submodule status; git -C submodules/telegram-ios submodule status; swift --version; rustup toolchain list; cargo --version; uname -a; cat /etc/os-release; } > proof/provenance.txt
+          cat proof/provenance.txt
+          # Exact engine inputs for the standalone XCTest products; never export the host switch globally.
+          [[ -z "${TELEGRAM_ENGINE+x}" && -z "${LOOM_PORTABLE+x}" && -z "${LOOM_HOST_LIBRARY+x}" ]]
+          printf 'STAGED_ENGINE=%s\n' "$RUNNER_TEMP/engine" >> "$GITHUB_ENV"
+          printf 'LOOM_RUST_LIBRARY=%s\n' "$GITHUB_WORKSPACE/rust/app/build" >> "$GITHUB_ENV"
+          printf 'CLIENT_CALLS_LIBRARY=%s\nVOICE_OPUS_LIBRARY=%s\n' "$GITHUB_WORKSPACE/core-xprojects/calls/build/x64/lib" "$GITHUB_WORKSPACE/core-xprojects/calls/build/x64" >> "$GITHUB_ENV"
+      - name: Stage official engine
+        id: stage
+        run: |
+          if [[ "${R13_BUDGET_GUARD:-}" != "$0" ]]; then exec bash "$RUNNER_TEMP/r13-budget.sh" "$0" 75 stage; fi
+          set -euo pipefail
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          swift --version | grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)'
+          test -z "${TELEGRAM_ENGINE+x}"
+          python3 -B tools/engine/stage.py "$STAGED_ENGINE" 2>&1 | tee proof/engine.log
+          test -f "$STAGED_ENGINE/Package.swift"
+          if test -d "$STAGED_ENGINE/cache/lean-4.36.0"; then rm -rf -- "$STAGED_ENGINE/cache/lean-4.36.0"; fi
+          df -h
+          free -h
+      - name: Confirm exact source changes and size
+        run: |
+          if [[ "${R13_BUDGET_GUARD:-}" != "$0" ]]; then exec bash "$RUNNER_TEMP/r13-budget.sh" "$0" 15 lint; fi
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$BASE_REF"
+          git diff --stat "$BASE_REF" "$APP_REF" | tee proof/source-stat.txt
+          git diff --name-only "$BASE_REF" "$APP_REF" | tee proof/source-files.txt
+          git diff --check "$BASE_REF" "$APP_REF"
+          git diff --numstat "$BASE_REF" "$APP_REF" -- '*.swift' | tee proof/swift-delta.txt
+          python3 -B - <<'PY' | tee proof/swift-delta-check.txt
+          from pathlib import Path
+          totals = {"production": 0, "tests": 0}
+          for row in Path("proof/swift-delta.txt").read_text().splitlines():
+              added, removed, path = row.split("\t", 2)
+              assert added.isdigit() and removed.isdigit(), row
+              kind = "tests" if "Tests" in Path(path).parts else "production"
+              totals[kind] += int(added) - int(removed)
+          print("Actual Swift line delta against exact synced base:", totals, "total:", sum(totals.values()))
+          assert totals == {"production": -21, "tests": 6} and sum(totals.values()) == -15, totals
+          PY
+          python3 -B tools/lint-swift-size --ci 2>&1 | tee proof/swift-size.log
+          uname -a; cat /etc/os-release
+          test "$(uname -m)" = x86_64
+          . /etc/os-release
+          test "$ID" = ubuntu
+          test "$VERSION_ID" = 24.04
+      - name: Resolve all three staged test graphs and audit effective link modes before native compilation
+        run: |
+          if [[ "${R13_BUDGET_GUARD:-}" != "$0" ]]; then exec bash "$RUNNER_TEMP/r13-budget.sh" "$0" 45 graphs; fi
+          set -euo pipefail
+          mkdir -p proof/graph
+          export LC_ALL=C
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          test -z "${TELEGRAM_ENGINE+x}"; export TELEGRAM_ENGINE="$STAGED_ENGINE"
+          test "$TELEGRAM_ENGINE" = "$RUNNER_TEMP/engine"
+          test -s "$TELEGRAM_ENGINE/Package.swift"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_REF"
+          [[ "$LOOM_RUST_LIBRARY" = "$GITHUB_WORKSPACE/rust/app/build" && -z "${LOOM_HOST_LIBRARY+x}" ]]
+          unset LOOM_ANDROID_HOST LOOM_ANDROID LOOM_PORTABLE
+          # Refuse to infer link settings from names: dump real pinned Linux manifests in the same environment.
+          for name in Loom LoomTelegram TelegramRust; do
+            swift package --package-path "$GITHUB_WORKSPACE/packages/$name" --manifest-cache none dump-package > "proof/graph/$name.json"
+          done
+          env -u TELEGRAM_ENGINE swift package --package-path packages/TelegramRust --manifest-cache none dump-package > proof/graph/TelegramRust-noengine.json
+          python3 - <<'PYLINK'
+          import json,os
+          from pathlib import Path
+          def link(name,target):
+              t,=[t for t in json.loads(Path(f'proof/graph/{name}.json').read_text())['targets'] if t['name']==target]
+              return [s['kind'] for s in t.get('settings',[]) if s['tool']=='linker']
+          def linked(k):
+              root=Path(os.environ['LOOM_RUST_LIBRARY']).resolve()
+              return {'linkedLibrary':{'_0':'loom_bridge'}} in k and any(len(a)==2 and a[0]=='-L' and Path(a[1]).resolve()==root for a in [v['unsafeFlags']['_0'] for v in k if 'unsafeFlags' in v])
+          assert link('Loom','LoomBridge')==[] and link('TelegramRust','TelegramRust')==[]
+          assert linked(link('TelegramRust-noengine','TelegramRust')) and linked(link('LoomTelegram','loom-screens'))
+          print('Portable standalone test roots need the program-level archive explicitly when the real engine is enabled; the screen compiler links the same archive via its manifest. This is not a full-host workaround.')
+          PYLINK
+          for SUITE in backend appwiring moderation; do
+          mkdir -p "proof/graph/$SUITE"
+          additional=()
+          case "$SUITE" in
+            backend)    name=TelegramCoreBackend; targets=(TelegramEngineBackendTests TelegramScreenBackendTests);;
+            appwiring)  name=AppWiring; targets=(AppWiringTests); additional=(packages/WebAppUI);;
+            moderation) name=PeerModerationUI; targets=(PeerModerationUITests ModerationRulesTests);;
+            *) exit 2;;
+          esac
+          package="$GITHUB_WORKSPACE/packages/$name"
+          scratch="$RUNNER_TEMP/$SUITE-graph"
+          graph="proof/graph/$SUITE/$name.dot"
+          rc=0
+          timeout --kill-after=10s 15m swift package --package-path "$package" --scratch-path "$scratch" --manifest-cache none show-dependencies --format dot --output-path "$GITHUB_WORKSPACE/$graph" > "proof/graph/$SUITE/stdout.txt" 2> "proof/graph/$SUITE/stderr.txt" || rc=$?
+          printf 'swiftpm_exit=%s\n' "$rc" | tee "proof/graph/$SUITE/exit.txt"
+          if (( rc != 0 )); then tail -80 "proof/graph/$SUITE/stderr.txt"; exit "$rc"; fi
+          grep -Fxq 'digraph DependenciesGraph {' "$graph"
+          for path in "$package" "$TELEGRAM_ENGINE" "$GITHUB_WORKSPACE/packages/Loom" "$GITHUB_WORKSPACE/packages/LoomTelegram" "$GITHUB_WORKSPACE/packages/TelegramRust" "$GITHUB_WORKSPACE/packages/TelegramCoreBackend"; do
+            grep -Fq "\"$path\" [label=" "$graph" || { echo "Missing real source node: $path"; exit 1; }
+          done
+          for rel in "${additional[@]}"; do grep -Fq "\"$GITHUB_WORKSPACE/$rel\" [label=" "$graph"; done
+          # Supplemental target check only. In particular no engine-less four-case moderation fallback.
+          swift package --package-path "$package" --scratch-path "$scratch" --manifest-cache none dump-package > "proof/graph/$SUITE/root.json"
+          python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); t={x["name"] for x in p["targets"] if x.get("type")=="test"}; assert p["name"]==sys.argv[2] and set(sys.argv[3:])<=t,(p["name"],t,sys.argv)' "proof/graph/$SUITE/root.json" "$name" "${targets[@]}"
+          sha256sum "$graph" "proof/graph/$SUITE/root.json" > "proof/graph/$SUITE/digests.txt"
+          printf '%s\n' "PASS: staged $name graph and expected test targets only; not compile/link or test execution." > "proof/graph/$SUITE/result.txt"
+          done
+      - name: Build native engine Rust libraries
+        run: |
+          if [[ "${R13_BUDGET_GUARD:-}" != "$0" ]]; then exec bash "$RUNNER_TEMP/r13-budget.sh" "$0" 35 engine-rust; fi
+          set -euo pipefail
+          export CC=clang-18 CXX=clang++-18
+          test -z "${TELEGRAM_ENGINE+x}"; cd "$STAGED_ENGINE/native"
+          cargo build --release --jobs "$JOBS" --target-dir "$STAGED_ENGINE/native/target" 2>&1 | tee "$GITHUB_WORKSPACE/proof/engine-native.log"
+          find target/release -maxdepth 1 -type f \( -name '*.a' -o -name '*.so' \) -exec sha256sum {} + | tee "$GITHUB_WORKSPACE/proof/engine-native.sha256"
+          test -s "$GITHUB_WORKSPACE/proof/engine-native.sha256"
+          test -s target/release/libclient_native.a
+          ar t target/release/libclient_native.a > "$GITHUB_WORKSPACE/proof/engine-archive.txt"
+          test -s "$GITHUB_WORKSPACE/proof/engine-archive.txt"
+          df -h; free -h
+      - name: Build real Rust bridge for the loom-screens plugin tool and standalone XCTest binary
+        run: |
+          if [[ "${R13_BUDGET_GUARD:-}" != "$0" ]]; then exec bash "$RUNNER_TEMP/r13-budget.sh" "$0" 60 rust-bridge; fi
+          set -euo pipefail
+          export CC=clang-18 CXX=clang++-18 CARGO_BUILD_JOBS="$JOBS"
+          test -z "${TELEGRAM_ENGINE+x}" && test -s "$STAGED_ENGINE/native/target/release/libclient_native.a"
+          test "$LOOM_RUST_LIBRARY" = "$GITHUB_WORKSPACE/rust/app/build"
+          bash rust/app/build.sh 2>&1 | tee proof/rust-bridge.log
+          bridge="$LOOM_RUST_LIBRARY/libloom_bridge.a"
+          test -s "$bridge"
+          sha256sum "$bridge" > proof/rust-bridge.sha256
+          ar t "$bridge" > proof/rust-bridge-members.txt
+          test -s proof/rust-bridge-members.txt
+          nm -g --defined-only "$bridge" > proof/rust-bridge-symbols.txt
+          grep -Eq ' [Tt] loom_' proof/rust-bridge-symbols.txt
+          grep -Eq ' [Tt] telegram_' proof/rust-bridge-symbols.txt
+      - name: Build real call and speech libraries once for every suite
+        run: |
+          if [[ "${R13_BUDGET_GUARD:-}" != "$0" ]]; then exec bash "$RUNNER_TEMP/r13-budget.sh" "$0" 90 calls-speech; fi
+          set -euo pipefail
+          export CC=clang-18 CXX=clang++-18
+          python3 -B core-xprojects/calls/calls.py core-xprojects/calls/build --arch x64 --jobs "$JOBS" 2>&1 | tee proof/calls-build.log
+          bash core-xprojects/speech-native/speech-native/build.sh "$PWD/third-party/speech-native" "$PWD/core-xprojects/speech-native/build" 2>&1 | tee proof/speech-build.log
+          calls="$PWD/core-xprojects/calls/build/x64"
+          for lib in libcall_engine.so libcall_media.so libcall_parts.so libopus.a; do test -s "$calls/lib/$lib"; done
+          test -f "$calls/include/third_party/opus/src/include/opus.h"
+          test -s "$PWD/core-xprojects/speech-native/build/libtelegram_speech.a"
+          # The manifest tests for the physical archive; exclude the missing-speech fallback in this build.
+          test -z "${TELEGRAM_ENGINE+x}"
+          TELEGRAM_ENGINE="$STAGED_ENGINE" swift package --package-path packages/OnDeviceSpeech --scratch-path "$RUNNER_TEMP/r13-speech-check" --manifest-cache none dump-package > proof/speech-manifest.json
+          python3 -c 'import json; p=json.load(open("proof/speech-manifest.json")); t=next(t for t in p["targets"] if t["name"]=="SpeechNative"); s=json.dumps(t["settings"]); assert "TELEGRAM_SPEECH_MISSING" not in s and "telegram_speech" in s, s'
+          sha256sum "$calls/lib/libcall_engine.so" "$PWD/core-xprojects/speech-native/build/libtelegram_speech.a" > proof/client-library.sha256
+          [[ "$CLIENT_CALLS_LIBRARY" = "$calls/lib" && "$VOICE_OPUS_LIBRARY" = "$calls" ]]
+          df -h; free -h
+      - name: Run exact selected candidate XCTest cases
+        run: |
+          if [[ "${R13_BUDGET_GUARD:-}" != "$0" ]]; then exec bash "$RUNNER_TEMP/r13-budget.sh" "$0" 325 xctest-and-elf; fi
+          set -euo pipefail
+          test -z "${TELEGRAM_ENGINE+x}" && test -z "${LOOM_HOST_LIBRARY+x}"
+          export TELEGRAM_ENGINE="$STAGED_ENGINE"
+          for SUITE in backend appwiring moderation; do (
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/proof/$SUITE"
+          cd "$GITHUB_WORKSPACE/proof/$SUITE"
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          swift --version | grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)'
+          export CC=clang-18 CXX=clang++-18
+          export LD_LIBRARY_PATH="${CLIENT_CALLS_LIBRARY:+$CLIENT_CALLS_LIBRARY:}$TELEGRAM_ENGINE/native/target/release:$(realpath "$SWIFT_BIN/../lib/swift/linux")"
+          test "$LOOM_RUST_LIBRARY" = "$GITHUB_WORKSPACE/rust/app/build"
+          sha256sum -c "$GITHUB_WORKSPACE/proof/rust-bridge.sha256"
+          test -s "$TELEGRAM_ENGINE/native/target/release/libclient_native.a"
+          test "$TELEGRAM_ENGINE" = "$RUNNER_TEMP/engine"
+          unset LOOM_ANDROID_HOST LOOM_ANDROID LOOM_PORTABLE
+          test -s "$CLIENT_CALLS_LIBRARY/libcall_engine.so"
+          test -s "$GITHUB_WORKSPACE/core-xprojects/speech-native/build/libtelegram_speech.a"
+          case "$SUITE" in
+            backend)
+              package=$GITHUB_WORKSPACE/packages/TelegramCoreBackend
+              expected_count=20
+              printf '%s\n' \
+                'LoomEngineHooksTests/testASessionBelongsToOneHostAndGoesWithIt' \
+                'LoomEngineHooksTests/testConfigurationValuesKeepTheirKindAndTheirLimits' \
+                'LoomEngineHooksTests/testReadsWithoutAHostStayEmpty' \
+                'LoomEngineHooksTests/testNamesComeFromTheHostOnceItIsThere' \
+                'LoomEngineHooksTests/testAnActionWithoutAHostIsReportedAndNeverConfirmed' \
+                'LoomEngineHooksTests/testThePageAnswersItsReadsOnEveryRoute' \
+                'LoomCommunityReadTests/testLiveCommunitiesFollowStoredPeersInMembershipOrder' \
+                'LoomCommunityReadTests/testHiddenChannelFollowsOnlyItsCurrentCommunity' \
+                'LoomCommunityReadTests/testRecentInlineBotsTrackPeerChangesAndKeepRatingsInListOrder' \
+                'CommunityMemberCountsTests/testOnlyGroupsThatNeedAnInviteShowAMemberCount' \
+                'CommunityMemberCountsTests/testEachMemberCountIsRequestedOnce' \
+                'PeerScreensTests/testAnswerOfThePickerKeepsOrderAndSkipsWhatIsNoPeer' \
+                'PeerScreensTests/testRecordsNamePicturesLikeTheScreens' \
+                'PeerScreensTests/testOnlySavedMessagesAndRepliesGetALookOfTheirOwn' \
+                'AdminRightsTests/testTheTableHoldsEveryRightTheCoreCanSet' \
+                'AdminRightsTests/testTheNamesTheDocumentsMayUseAreTheTableAndTheOldAlias' \
+                'AdminRightsTests/testMemberErrorsKeepTheirCodes' \
+                'AdminRightsTests/testTheRightsAnOwnerHoldsAreAllOfThemExceptStayingAnonymous' \
+                'AdminRightsTests/testAnAdminHoldsExactlyTheListedRightsAndOthersNone' \
+                'LoomAppDataAppBackendTests/testModerationHidesMembersAndModeratorsAndStopsAtThePageLimit' > expected-tests.txt
+              ;;
+            appwiring)
+              package=$GITHUB_WORKSPACE/packages/AppWiring
+              expected_count=8
+              test -n "$CLIENT_CALLS_LIBRARY"
+              test -n "$VOICE_OPUS_LIBRARY"
+              printf '%s\n' \
+                'DataWiringTests/testTheBackendUsesTheAccountAndItsOwnMemberManager' \
+                'DataWiringTests/testARecordOfAPersonHasEveryValueUnderItsName' \
+                'DataWiringTests/testTheDataOfTheAccountKnowsWhichChatsAreHidden' \
+                'ContextWiringTests/testAHiddenChatLeavesTheRecentOnesUntilItIsShownAgain' \
+                'PageWiringTests/testStatisticsAndPermissionsStayWithTheOpeningPageAndAccount' \
+                'PageWiringTests/testTheSettingsOfAHiddenChannelStayClosed' \
+                'PageWiringTests/testANewGroupNamesThePeopleTheServerLeftOut' \
+                'PageWiringTests/testOnlyPeopleWhoCouldNotBeAddedAreOfferedTheLink' > expected-tests.txt
+              ;;
+            moderation)
+              package=$GITHUB_WORKSPACE/packages/PeerModerationUI
+              expected_count=18
+              test -n "$CLIENT_CALLS_LIBRARY"
+              test -n "$VOICE_OPUS_LIBRARY"
+              printf '%s\n' \
+                'ChannelParticipantModerationMenuTests/testMissingSnapshotNeverOffersOwnerOrUneditableAdminActions' \
+                'ChannelParticipantModerationMenuTests/testOrdinaryAndEditableMembersEnableSameGuardedItemsOnlyAfterLookup' \
+                'ChannelParticipantModerationMenuTests/testAllowedHistoricalSnapshotStillRequiresFreshAuthorization' \
+                'ChannelParticipantModerationMenuTests/testFailedMissingMismatchedAndRevokedLookupsRemoveOnlyModeration' \
+                'ChannelParticipantModerationMenuTests/testDeniedDeletedAuthorSubmenuIsPrunedWithoutRemovingOtherTargets' \
+                'ChannelParticipantModerationMenuTests/testSynchronousDenialBeforeAttachmentAndEmptyCompletionArePruned' \
+                'ChannelParticipantModerationMenuTests/testKnownForbiddenTargetsDoNotStartLookup' \
+                'ChannelParticipantModerationMenuTests/testMenuReleaseDisposesLookupAndIgnoresLateResult' \
+                'ChannelParticipantModerationMenuTests/testFreshInvocationCheckDoesNotReuseMenuAuthorization' \
+                'ChannelParticipantModerationMenuTests/testTimeoutRemovesPendingActionsWithoutBlockingCopy' \
+                'ChannelParticipantAvatarMenuTests/testLateAuthorizationPreservesAvatarSemanticBindingGuards' \
+                'AdReportTests/testReasonsKeepTheirOrderAndLeadToAnAcceptedReport' \
+                'AdReportTests/testOnlyAnAcceptedReportIsShownAsSent' \
+                'ReportFailureTests/testRefusedReportIsNotShownAsSent' \
+                'ModerationRulesTests/testAllOfferAndAuthorizationDecisionsMatchOriginal' \
+                'ModerationRulesTests/testForbiddenTargetsAndOwnersRemainForbidden' \
+                'ModerationRulesTests/testEveryRightsMaskAndExpiryMatchesOriginal' \
+                'ModerationRulesTests/testVerificationDoesNotTreatMissingOrWrongBanAsSuccess' > expected-tests.txt
+              ;;
+            *) echo "Unexpected shard: $SUITE" >&2; exit 1 ;;
+          esac
+          test -f "$TELEGRAM_ENGINE/Package.swift"
+          test "$(wc -l < expected-tests.txt)" = "$expected_count"
+          filter="$(paste -sd'|' expected-tests.txt)"
+          printf '%s\n' "$filter" > test-filter.txt
+          scratch="$(mktemp -d "$RUNNER_TEMP/r13-$SUITE-spm.XXXXXXXX")"
+          # A standalone XCTest is not TelegramDesktop: no combined GPUI host is its linker.
+          # The official manifest links loom-screens; wire the same real archive to this isolated
+          # test program, whose portable LoomBridge/TelegramRust targets omit a program-level link.
+          # Unique package scratch and a single real swift test invocation per root; no rebuild/retry.
+          remaining=$((TEST_DEADLINE-$(date +%s)))
+          if (( remaining <= 120 )); then echo 'HOLD: no safe test/upload budget left' > test-exit.txt; exit 1; fi
+          budget=$(( remaining < 75*60 ? remaining : 75*60 ))
+          printf 'remaining=%s selected_timeout=%s seconds\n' "$remaining" "$budget" > test-budget.txt
+          set +e
+          timeout --kill-after=20s "${budget}s" swift test --package-path "$package" --scratch-path "$scratch" --manifest-cache none --jobs "$JOBS" \
+            -Xswiftc -use-ld=lld -Xlinker -z -Xlinker nostart-stop-gc -Xlinker -lfreetype -Xlinker -lfontconfig \
+            -Xlinker "$LOOM_RUST_LIBRARY/libloom_bridge.a" \
+            --filter "$filter" 2>&1 | tee test.log
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf 'Swift test exit=%s; log exit=%s\n' "${statuses[0]}" "${statuses[1]}" | tee test-exit.txt
+          python3 -B - <<'PY' | tee roster-check.txt
+          from collections import Counter
+          from pathlib import Path
+          import re
+          expected = Counter(Path("expected-tests.txt").read_text().splitlines())
+          assert expected and all(v == 1 for v in expected.values()), expected
+          started, passed = Counter(), Counter()
+          active=None
+          selected_open=False
+          selected_summaries=[]
+          pending_summary=False
+          problems = []
+          for raw in Path("test.log").read_text(errors="replace").splitlines():
+              line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw).strip()
+              if pending_summary:
+                  m=re.match(r"Executed (\d+) tests?, with 0 failures \(0 unexpected\)",line)
+                  assert m, ("missing clean selected-tests summary",line)
+                  selected_summaries.append(int(m[1])); pending_summary=False
+              if line.startswith("Test Suite 'Selected tests' "):
+                  if line.startswith("Test Suite 'Selected tests' started at "):
+                      assert not selected_open and active is None
+                      selected_open=True
+                  elif line.startswith("Test Suite 'Selected tests' passed at "):
+                      assert selected_open and active is None
+                      selected_open=False; pending_summary=True
+                  else:
+                      raise AssertionError(("non-passing selected suite",line))
+              if not line.startswith("Test Case '"):
+                  continue
+              assert selected_open, ("case outside selected suite",line)
+              match = re.fullmatch(r"Test Case '((?:\w+\.)+test\w+)' (started|passed|failed|skipped)\b.*", line)
+              if not match:
+                  problems.append(("unrecognized XCTest case line", line))
+                  continue
+              case, state = match.groups()
+              klass, method = case.rsplit(".", 1)
+              key = f"{klass.split('.')[-1]}/{method}"
+              print(key, state)
+              if state == "started":
+                  assert active is None, ("overlapping or duplicate case",key,active)
+                  active=key; started[key] += 1
+              elif state == "passed":
+                  assert key==active, ("serial case passed without a matching start",key,active)
+                  active=None; passed[key] += 1
+              else:
+                  problems.append((key, state))
+          for label, actual in (("starts", started), ("passes", passed)):
+              print(label, "expected", sum(expected.values()), "actual", sum(actual.values()),
+                    "missing", list((expected-actual).elements()),
+                    "unexpected or duplicate", list((actual-expected).elements()))
+          assert started == expected and passed == expected and not problems, problems
+          assert active is None and not selected_open and not pending_summary
+          assert selected_summaries and all(n>0 for n in selected_summaries) and sum(selected_summaries)==sum(expected.values()), selected_summaries
+          print("Exact roster passed: no missing, extra, duplicate, skipped or failed tests")
+          PY
+          test "${statuses[0]}" = 0
+          test "${statuses[1]}" = 0
+          # Swift 6.4 may produce a separate executable per test target. Do not require one .xctest per root.
+          # The raw serial starts/passes and selected-suite totals above are the gate for what really ran.
+          case "$SUITE" in
+            backend)    targets=(TelegramEngineBackendTests TelegramScreenBackendTests);;
+            appwiring)  targets=(AppWiringTests);;
+            moderation) targets=(PeerModerationUITests ModerationRulesTests);;
+          esac
+          printf '%s\n' "${targets[@]}" > expected-targets.txt
+          python3 - "$scratch" "$package" <<'PYELFS'
+          import os,sys,subprocess,hashlib
+          from pathlib import Path
+          scratch,package=map(Path,sys.argv[1:])
+          names={s for s in Path('expected-targets.txt').read_text().splitlines()} | {package.name+'PackageTests'}
+          tools=[]; tests=[]
+          for d,_,files in os.walk(scratch):
+              for n in files:
+                  path=Path(d)/n
+                  if n not in {'loom-screens','loom-screens-tool','loom-screens-product'} and not(n.endswith('.xctest') or n in names): continue
+                  if path.is_symlink() or not os.access(path,os.X_OK): continue
+                  with path.open('rb') as f:
+                      if f.read(4)!=b'\x7fELF': continue
+                  (tools if n.startswith('loom-screens') else tests).append(path)
+          assert tools and tests, ('No real plugin tool or XCTest ELF found',tools,tests)
+          with open('linked-elf.sha256','w') as digests, open('linked-elf.ldd','w') as dyn:
+              for p in sorted(tools+tests):
+                  subprocess.run(['readelf','-h',str(p)],check=True,stdout=subprocess.DEVNULL)
+                  with p.open('rb') as fp: print(hashlib.file_digest(fp,'sha256').hexdigest(),p,file=digests)
+                  libs=subprocess.check_output(['ldd',p],text=True,env={**os.environ,'LD_LIBRARY_PATH':str(p.parent)+':'+os.environ['LD_LIBRARY_PATH']})
+                  print(p,libs,sep='\n',file=dyn)
+                  assert 'not found' not in libs and 'libloom_gpui' not in libs, (p,libs)
+          print(f'Found {len(tools)} linked screen compiler(s), {len(tests)} linked XCTest executable(s). No GPUI host window supplied.')
+          PYELFS
+          # Scratch is a unique directory created by this job; free it after preserving evidence.
+          [[ "$scratch" = "$RUNNER_TEMP/r13-$SUITE-spm."* && -d "$scratch" && ! -L "$scratch" ]]
+          rm -rf -- "$scratch"
+          ); done
+          python3 - <<'PYTOTAL'
+          from pathlib import Path
+          rs=[]
+          for suite,n in [('backend',20),('appwiring',8),('moderation',18)]:
+              root=Path('proof')/suite
+              assert (root/'test-exit.txt').read_text().strip()=='Swift test exit=0; log exit=0',suite
+              assert (root/'roster-check.txt').read_text().splitlines()[-1]=='Exact roster passed: no missing, extra, duplicate, skipped or failed tests',suite
+              cases=(root/'expected-tests.txt').read_text().splitlines()
+              assert len(cases)==len(set(cases))==n
+              rs+=cases
+          assert len(rs)==len(set(rs))==46
+          Path('proof/selected-tests-result.txt').write_text('20 backend + 8 AppWiring + 18 moderation = 46 distinct serial candidate XCTest cases passed, standalone Linux test programs only. Not full app/UI verification.\n')
+          PYTOTAL
+      - name: Verify unchanged candidate sources and dependency pins
+        if: always() && steps.stage.outcome == 'success'
+        run: |
+          if [[ "${R13_BUDGET_GUARD:-}" != "$0" ]]; then exec bash "$RUNNER_TEMP/r13-budget.sh" "$0" 8 unchanged; fi
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_REF"
+          git diff --ignore-submodules --exit-code HEAD -- .
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_REF"
+          test "$(git ls-tree "$APP_REF" submodules/telegram-ios | awk '{print $3}')" = "$IOS_PRIVATE_GITLINK"
+          for path in packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr; do
+            test "$(git -C "$path" rev-parse HEAD)" = "$(git ls-tree "$APP_REF" "$path" | awk '{print $3}')"
+          done
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_PUBLIC_REF"
+          for path in third-party/mtproto-engine third-party/td/td; do
+            test "$(git -C "submodules/telegram-ios/$path" rev-parse HEAD)" = "$(git -C submodules/telegram-ios ls-tree "$IOS_PUBLIC_REF" "$path" | awk '{print $3}')"
+          done
+          for path in packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr submodules/telegram-ios submodules/telegram-ios/third-party/mtproto-engine submodules/telegram-ios/third-party/td/td; do
+            git -C "$path" diff --ignore-submodules --exit-code HEAD -- .
+          done
+          git status --short --untracked-files=no >> proof/provenance.txt
+          git submodule status >> proof/provenance.txt
+          git -C submodules/telegram-ios submodule status >> proof/provenance.txt
+          printf 'Exact tracked app sources and selected gitlinks unchanged\n' | tee proof/unchanged.txt
+      - name: Finalize honest status for upload outside the workload deadline
+        if: always()
+        timeout-minutes: 2
+        env:
+          PRIOR_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          for name in r13-budget-log.txt r13-budget-hold.txt; do
+            if [[ -f "$RUNNER_TEMP/$name" ]]; then cp "$RUNNER_TEMP/$name" "proof/$name"; fi
+          done
+          if [[ "$PRIOR_STATUS" == success && -f proof/r13-budget-hold.txt && ! -s proof/r13-budget-hold.txt && -s proof/selected-tests-result.txt && -s proof/unchanged.txt ]]; then
+            cp proof/selected-tests-result.txt proof/result.txt
+          else
+            {
+              printf 'HOLD: standalone candidate qualification incomplete (prior status: %s); partial logs are diagnostic only.\n' "$PRIOR_STATUS"
+              if [[ -s proof/r13-budget-hold.txt ]]; then cat proof/r13-budget-hold.txt; fi
+            } | tee proof/result.txt
+            exit 1
+          fi
+      - name: Upload candidate evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        timeout-minutes: 18
+        with:
+          name: backend-3885-r13-candidate-xctest-${{ env.APP_REF }}
+          path: proof/
+          if-no-files-found: error
+          retention-days: 7
