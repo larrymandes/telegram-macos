@@ -59,6 +59,12 @@ final class DataWiringTests: WiringTestCase {
         XCTAssertEqual(["scam", "verified"].map { scam[$0] }, [.bool(true), .bool(false)])
     }
 
+    func testTheBackendUsesTheAccountAndItsOwnMemberManager() throws {
+        let context = try account(), wired = try XCTUnwrap(context.loomAppData.hooks.context)
+        XCTAssertTrue(wired === context)
+        XCTAssertTrue(wired.peerChannelMemberCategoriesContextsManager as AnyObject === context.peerChannelMemberCategoriesContextsManager)
+    }
+
     func testTheDataOfTheAccountKnowsWhichChatsAreHidden() throws {
         let context = try account()
         var latest: LoomTelegramReadVisibility?
