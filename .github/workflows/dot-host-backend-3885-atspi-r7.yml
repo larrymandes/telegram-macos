@@ -1,0 +1,313 @@
+name: Native TelegramHost stock AT-SPI qualification R7
+on:
+  push:
+    branches: [dot-host-baseline-linux-r2]
+    paths: ['.github/workflows/dot-host-backend-3885-atspi-r7.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dot-host-baseline-linux
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: github.repository == 'larrymandes/telegram-macos' && github.ref == 'refs/heads/dot-host-baseline-linux-r2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      CACHE_KEY: host-linux-debug-swift644-2324f1142364aa9f1b33fb95eb5e62ffdf470545-3a3404d17fe4edf706da18a01c4537fdc6296fa9-d97259c9d03100d284a1a1fe1da3428795872cfc-3b4a30e2757e51a244804d46bc9820e19ef19e1e53a44c87fb2bdf2eac401672-19dc328a40bbd9e040c56975057061ecf40f26ba45474d8a3c068326c7b813ea
+      ARCHIVE_SHA: 19dc328a40bbd9e040c56975057061ecf40f26ba45474d8a3c068326c7b813ea
+      ARCHIVE_BYTES: '348298780'
+      BIN_SHA: 0a7e3f05fa44bd49d3ffab82f7fdacc0d1dc8fa0d25aebbaa6e7c007e6dce3c0
+      LAUNCHER_SHA: b8db9903f67241c74d16572fb5f4dffea79317578dc1fba57daa7d1106d1c58a
+      WEBKIT_SHA: 5817169e2a35f53da505f8289c33ccb41b3b9c09a4c8cc42f14b3b9c2c8296d3
+      APP_REF: 2324f1142364aa9f1b33fb95eb5e62ffdf470545
+      LOOM_REF: 3a3404d17fe4edf706da18a01c4537fdc6296fa9
+      IOS_PUBLIC_REF: d97259c9d03100d284a1a1fe1da3428795872cfc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare proof and identify exact own R2 cache
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/r7-atspi-proof"
+          {
+            echo "Own source-built R2 Debug package from run 51979742168; no source checkout, build or cache save"
+            echo "App: $APP_REF"; echo "Loom: $LOOM_REF"; echo "Public iOS substitute: $IOS_PUBLIC_REF"
+            echo "Swift: 6.4.4 (verified in producer run)"
+            echo "Exact cache: $CACHE_KEY"
+            uname -a; cat /etc/os-release
+            printf 'Runner image: %s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          } | tee "$RUNNER_TEMP/r7-atspi-proof/provenance.txt"
+          test "$(uname -m)" = x86_64
+          . /etc/os-release
+          test "$ID" = ubuntu
+          test "$VERSION_ID" = 24.04
+      - name: Restore existing exact package (never build or save)
+        id: restored
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/Telegram-linux-x86_64.tar.gz
+          key: ${{ env.CACHE_KEY }}
+          fail-on-cache-miss: true
+      - name: Runtime tools only
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3 python3-gi gir1.2-atspi-2.0 at-spi2-core python3-pil xvfb xauth openbox imagemagick xdotool x11-utils mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji tesseract-ocr tesseract-ocr-eng dbus-x11 libasound2t64 libpulse0 libpipewire-0.3-0t64 bubblewrap xdg-dbus-proxy libwebkit2gtk-4.1-0
+          dpkg-query -W -f='${Package} ${Version}\n' | sort > "$RUNNER_TEMP/r7-atspi-proof/packages.txt"
+          df -h; free -h
+      - name: Verify archive and relocated package identity
+        env:
+          CACHE_HIT: ${{ steps.restored.outputs.cache-hit }}
+          MATCHED_KEY: ${{ steps.restored.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          test "$CACHE_HIT" = true
+          test "$MATCHED_KEY" = "$CACHE_KEY"
+          cd "$RUNNER_TEMP/r7-atspi-proof"
+          archive="$RUNNER_TEMP/Telegram-linux-x86_64.tar.gz"
+          test -f "$archive"
+          test ! -L "$archive"
+          test "$(stat -c%s "$archive")" = "$ARCHIVE_BYTES"
+          printf '%s  %s\n' "$ARCHIVE_SHA" "$archive" | sha256sum -c -
+          sha256sum "$archive" > package.sha256
+          stat -c%s "$archive" > package-bytes.txt
+          python3 - "$archive" <<'PY'
+          import sys, tarfile
+          from pathlib import PurePosixPath
+          with tarfile.open(sys.argv[1]) as t:
+              seen = set()
+              for m in t.getmembers():
+                  p = PurePosixPath(m.name)
+                  assert p.parts and p.parts[0] == 'Telegram-linux-x86_64', m.name
+                  assert not p.is_absolute() and '..' not in p.parts, m.name
+                  assert m.isfile() or m.isdir(), m.name
+                  assert not m.issym() and not m.islnk() and not (m.mode & 0o6000), m.name
+                  assert str(p) not in seen, m.name
+                  seen.add(str(p))
+              assert seen
+          PY
+          mkdir "$RUNNER_TEMP/r7-package"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/r7-package" --no-same-owner --no-same-permissions
+          pack="$RUNNER_TEMP/r7-package/Telegram-linux-x86_64"
+          test -z "$(find "$pack" -type l -print -quit)"
+          test -x "$pack/Telegram"
+          test -x "$pack/Telegram.bin"
+          test -x "$pack/loom-webkit"
+          (
+            cd "$pack"
+            printf '%s  %s\n' "$LAUNCHER_SHA" Telegram "$BIN_SHA" Telegram.bin "$WEBKIT_SHA" loom-webkit | sha256sum -c -
+            sha256sum Telegram Telegram.bin loom-webkit
+          ) | tee packaged-binaries.sha256
+          env -u LD_LIBRARY_PATH ldd "$pack/Telegram.bin" | tee relocated-ldd.txt
+          env -u LD_LIBRARY_PATH ldd "$pack/loom-webkit" | tee relocated-webkit-ldd.txt
+          if grep -q 'not found' relocated*-ldd.txt; then exit 1; fi
+          for name in libswiftCore.so libloom_gpui.so libcall_engine.so; do
+            grep -F "$name => $pack/lib/$name " relocated-ldd.txt
+          done
+          printf 'TG_LAUNCHER=%s\nTG_EXE=%s\n' "$pack/Telegram" "$(realpath "$pack/Telegram.bin")" >> "$GITHUB_ENV"
+      - name: Independent native AT-SPI routes on exact cached stock sample
+        run: |
+          set -Eeuo pipefail
+          proof="$RUNNER_TEMP/r7-atspi-proof"
+          printf '%s\n' 'HOLD: stock-only AT-SPI qualification incomplete; no candidate or exact before evidence.' > "$proof/result.txt"
+          cat > "$RUNNER_TEMP/r7-route.py" <<'PY'
+          import gi, json, os, subprocess as sp, sys, time
+          from pathlib import Path
+          from PIL import Image
+          gi.require_version('Atspi','2.0')
+          from gi.repository import Atspi, Gio, GLib
+          raw,proof,launcher,exe=map(lambda s:Path(s).resolve(),sys.argv[1:5]); route=sys.argv[5]; assert route in ('profile','contacts'); raw.mkdir(exist_ok=True); proof.mkdir(exist_ok=True)
+          assert not any(raw.iterdir()), 'raw dir must be empty'
+          for n in ('root','sample','home','home/config','home/data','home/cache','home/runtime'): (raw/n).mkdir()
+          (raw/'home/runtime').chmod(0o700)
+          env=os.environ.copy()
+          for k in ('WAYLAND_DISPLAY','LD_LIBRARY_PATH','LOOM_GPUI_DAMAGE','TG_OFFLINE_SEED_ONLINE','TGDEV_PROFILE','TGDEV_INFO','TG_ISOLATED_PROFILE'): env.pop(k,None)
+          env.update(HOME=str(raw/'home'),XDG_CONFIG_HOME=str(raw/'home/config'),XDG_DATA_HOME=str(raw/'home/data'),XDG_CACHE_HOME=str(raw/'home/cache'),XDG_RUNTIME_DIR=str(raw/'home/runtime'),LANG='C.UTF-8',LC_ALL='C.UTF-8',GPUI_RENDERER='cpu',TG_OFFLINE_SEED_MESSAGES='1',XDG_SESSION_TYPE='x11')
+          class Hold(Exception): pass
+          def req(ok,msg):
+              if not ok: raise Hold(msg)
+          def out(*args): return sp.check_output(list(map(str,args)),text=True,timeout=10).strip()
+          def call(*args): sp.run(list(map(str,args)),check=True,timeout=15)
+          def wait(fn,label,seconds=25):
+              until=time.monotonic()+seconds
+              last=None
+              while time.monotonic()<until:
+                  try:
+                      last=fn()
+                      if last: return last
+                  except GLib.Error as e: last=str(e)
+                  time.sleep(.25)
+              raise Hold(f'{label}: timeout; last={last!r}')
+          def bus_on():
+              bus=Gio.bus_get_sync(Gio.BusType.SESSION)
+              for key,value in [('ScreenReaderEnabled',False),('IsEnabled',True)]:
+                  bus.call_sync('org.a11y.Bus','/org/a11y/bus','org.freedesktop.DBus.Properties','Set',GLib.Variant('(ssv)',('org.a11y.Status',key,GLib.Variant('b',value))),None,0,5000,None)
+              Atspi.init(); (proof/'atspi-setup.txt').write_text('Fresh private session: IsEnabled=true, ScreenReaderEnabled=false, Atspi.init()\n')
+          def norm(s): return ' '.join((s or '').split()).casefold()
+          def names(n):
+              try:
+                  a=n.get_action_iface(); return [a.get_action_name(i) for i in range(a.get_n_actions())] if a else []
+              except (AttributeError,GLib.Error): return []
+          def details(n,path):
+              c=n.get_component_iface(); r=c.get_extents(Atspi.CoordType.WINDOW) if c else None
+              frame=[r.x,r.y,r.width,r.height] if r else None
+              st=n.get_state_set(); showing=st.contains(Atspi.StateType.SHOWING); visible=st.contains(Atspi.StateType.VISIBLE)
+              try: attrs=dict(n.get_attributes() or {})
+              except (TypeError,GLib.Error): attrs={}
+              role=n.get_role_name(); node_text=''
+              if role in {'text','label','static','static text','heading'}:
+                  try:
+                      iface=n.get_text_iface(); node_text=iface.get_text(0,-1) if iface else ''
+                  except (AttributeError,GLib.Error): pass
+              return dict(path=path,role=role,name=n.get_name() or '',text=node_text or '',frame=frame,showing=showing,visible=visible,enabled=st.contains(Atspi.StateType.ENABLED),selected=st.contains(Atspi.StateType.SELECTED),checked=st.contains(Atspi.StateType.CHECKED),actions=names(n),attrs=attrs)
+          def onscreen(row):
+              f=row['frame']; return row['showing'] and row['visible'] and f and f[2]>0 and f[3]>0 and f[0]<1200 and f[1]<800 and f[0]+f[2]>0 and f[1]+f[3]>0
+          app=wm=wid=None; stage='bootstrap'; status={}
+          def own():
+              req(app and app.poll() is None,'Telegram exited')
+              req(Path(f'/proc/{app.pid}/exe').resolve()==exe,'wrong process executable')
+              if wid:
+                  req(out('xdotool','getwindowpid',wid)==str(app.pid),'wrong window PID')
+                  req(out('xdotool','getactivewindow')==wid,'window not active')
+          def snapshot():
+              own(); desk=Atspi.get_desktop(0); roots=[]; pids=[]
+              if not desk: return []
+              for i in range(desk.get_child_count()):
+                  a=desk.get_child_at_index(i)
+                  if a:
+                      pid=a.get_process_id(); pids.append(pid)
+                      if pid==app.pid: roots.append(a)
+              (proof/'atspi-pids.json').write_text(json.dumps({'expected':app.pid,'observed':pids}))
+              if len(roots)!=1: return []
+              root=roots[0]; root.clear_cache(); rows=[]
+              def walk(n,path,depth):
+                  req(depth<80 and len(rows)<5000,'accessibility tree exceeded safety bound')
+                  rows.append((n,details(n,path)))
+                  for i in range(n.get_child_count()):
+                      child=n.get_child_at_index(i)
+                      if child: walk(child,path+[i],depth+1)
+              walk(root,[],0); return rows
+
+          def choose(rows,pred):
+              hits=[(n,r) for n,r in rows if onscreen(r) and pred(r)]
+              return hits[0] if len(hits)==1 else None
+          def wait_for(pred,label,seconds=25):
+              def f():
+                  rows=snapshot(); data=json.dumps([r for _,r in rows],indent=2); (proof/'last-tree.json').write_text(data)
+                  if rows: (proof/'last-nonempty-tree.json').write_text(data)
+                  return pred(rows)
+              return wait(f,label,seconds)
+          def capture(name,crop=None,expected=()):
+              own(); call('import','-window',wid,proof/f'{name}.png'); rows=snapshot(); (proof/f'{name}-tree.json').write_text(json.dumps([r for _,r in rows],indent=2))
+              with Image.open(proof/f'{name}.png') as im:
+                  req(im.size==(1200,800),'native screenshot geometry mismatch')
+                  if crop: im.crop(crop).convert('RGB').resize(((crop[2]-crop[0])*2,(crop[3]-crop[1])*2)).save(proof/f'{name}-ocr.png')
+              if crop:
+                  results={str(mode):out('tesseract',proof/f'{name}-ocr.png','stdout','--psm',str(mode)) for mode in (6,11)}
+                  (proof/f'{name}-ocr.txt').write_text(json.dumps(results,indent=2))
+                  req(any(all(norm(w) in norm(ocr) for w in expected) for ocr in results.values()),f'{name}: independent native OCR did not verify {expected}')
+          def primary(row):
+              hits=[i for i,a in enumerate(row['actions']) if norm(a) in {'click','press','activate','select','default'}]
+              return hits[0] if row['enabled'] and len(hits)==1 else None
+          def press(match,label):
+              n,r=match; i=primary(r); req(i is not None,f'{label} has no unique enabled primary action: {r}'); own()
+              status[label]={'target':r,'index':i,'action':r['actions'][i],'accepted':None}
+              (proof/'actions.json').write_text(json.dumps(status,indent=2))
+              accepted=bool(n.get_action_iface().do_action(i)); status[label]['accepted']=accepted
+              (proof/'actions.json').write_text(json.dumps(status,indent=2))
+              req(accepted,f'{label} action refused')
+          def header(row,label):
+              x,y,w,h=row['frame']; return row['role']=='push button' and norm(row['name']) in {norm(label),norm(label+', connecting to proxy')} and 300<=x and 0<=y<=30 and 120<=w<=900 and 32<=h<=65 and x+w<=1200 and primary(row) is not None
+
+          def left_named(row,label):
+              n=norm(row['name']); want=norm(label); x,y,w,h=row['frame']; return 0<=x<300 and 0<=y<730 and x+w<=320 and (n==want or n.startswith(want+',') or n.startswith(want+' '))
+          def contact_target(rows):
+              matches=[(n,r) for n,r in rows if onscreen(r) and left_named(r,'Bob Marley')]
+              hit={}
+              for _,leaf in matches:
+                  for n,r in rows:
+                      if not onscreen(r) or primary(r) is None: continue
+                      x,y,w,h=r['frame']; p=r['path']; q=leaf['path']
+                      if q[:len(p)]!=p or not (0<=x<300 and x+w<=320 and 40<=h<=62 and 200<=w<=320): continue
+                      if any(onscreen(a) and left_named(a,'Alice Cooper') and a['path'][:len(p)]==p for _,a in rows): continue
+                      hit[tuple(p)]=(n,r)
+              return next(iter(hit.values())) if len(hit)==1 else None
+          try:
+              bus_on()
+              with (proof/'app.log').open('w') as log:
+                  wm=sp.Popen(['openbox','--sm-disable'],stdout=log,stderr=sp.STDOUT,env=env); time.sleep(1)
+                  app=sp.Popen([str(launcher),'--root',str(raw/'root'),'--sample',str(raw/'sample'),'--open','chat.screen','--peer','4302737396','--day','--size','1200x800'],stdout=log,stderr=sp.STDOUT,env=env)
+                  def ready():
+                      req(app.poll() is None,'app exited before seed')
+                      if 'OfflineAccountSeed: switched to the offline account' not in (proof/'app.log').read_text(errors='replace'): return None
+                      z=sp.run(['xdotool','search','--all','--onlyvisible','--pid',str(app.pid),'--name','^Telegram'],capture_output=True,text=True,timeout=3)
+                      ids=[x for x in z.stdout.split() if x.isdigit()]; return ids[0] if len(ids)==1 else None
+                  wid=wait(ready,'seed/unique native window',75); call('xdotool','windowactivate','--sync',wid); own()
+                  geo=dict(v.split('=',1) for v in out('xdotool','getwindowgeometry','--shell',wid).splitlines() if '=' in v)
+                  req((geo.get('WIDTH'),geo.get('HEIGHT'))==('1200','800'),'unexpected native geometry')
+                  (proof/'window.txt').write_text(f'PID={app.pid} WID={wid}\nEXE={exe}\n'+str(geo))
+                  stage='group'; gp=lambda rows:choose(rows,lambda r:header(r,'Lab Group'))
+                  def profile(rows):
+                      ident=choose(rows,lambda r:'lab group' in {norm(r['name']),norm(r.get('text',''))} and r['role'] in {'text','label','static','static text','heading'} and r['frame'][0]>=300 and r['frame'][1]>=55)
+                      markers=[r for _,r in rows if onscreen(r) and norm(r['name']) in {'photo of lab group','profile photo','members'} and r['role']=='push button' and r['frame'][0]>=300]
+                      return (ident,markers) if ident and markers else None
+                  wait_for(gp,'exact Lab Group header'); capture('01-group',(300,0,1200,180),('Lab Group',))
+                  if route=='profile':
+                      req(not profile(snapshot()),'profile unexpectedly present before group-header action')
+                      stage='profile'; press(wait_for(gp,'fresh Lab Group header'),'group-header')
+                      wait_for(profile,'Lab Group profile identity + profile-only marker'); capture('02-profile',(300,0,1200,650),('Lab Group',))
+                  else:
+                      stage='contacts'
+                      def radio(rows): return choose(rows,lambda r:r['role']=='radio button' and norm(r['name'])=='contacts' and primary(r) is not None and not (r['selected'] or r['checked']))
+                      tab=wait_for(radio,'unselected Contacts radio button'); press(tab,'contacts-tab')
+                      def contacts(rows):
+                          selected=choose(rows,lambda r:r['role']=='radio button' and norm(r['name'])=='contacts' and (r['selected'] or r['checked']))
+                          return selected and all(any(onscreen(r) and left_named(r,name) for _,r in rows) for name in ('Alice Cooper','Bob Marley'))
+                      wait_for(contacts,'Contacts selected + Alice and Bob sidebar rows'); capture('03-contacts',(0,0,300,730),('Alice Cooper','Bob Marley'))
+                      stage='bob'; bob=wait_for(lambda rows:contact_target(rows) if contacts(rows) else None,'unique Bob row/owner action in selected Contacts'); press(bob,'bob-contact-row')
+                      wait_for(lambda rows:choose(rows,lambda r:header(r,'Bob Marley')) if not any(onscreen(r) and header(r,'Lab Group') for _,r in rows) else None,'Bob chat header with group no longer active'); capture('04-bob-chat',(300,0,1200,180),('Bob Marley',))
+                  stage='quit'; own(); call('xdotool','key','--clearmodifiers','ctrl+q'); app.wait(timeout=20); req(app.returncode==0,'unclean app exit')
+                  (proof/'result.txt').write_text(f'QUALIFIED stock-only native AT-SPI {route} calibration; human screenshot review required. No current-candidate or server/member-write proof.\n')
+          except Exception as e:
+              (proof/'result.txt').write_text(f'HOLD stage={stage}: {type(e).__name__}: {e}\n'); print('HOLD',stage,e,flush=True)
+              if wid and app and app.poll() is None:
+                  try: capture('hold-'+stage)
+                  except Exception as capture_error: print('HOLD snapshot failed',capture_error,flush=True)
+              raise
+          finally:
+              for p in (app,wm):
+                  if p and p.poll() is None:
+                      p.terminate()
+                      try:p.wait(timeout=5)
+                      except sp.TimeoutExpired:p.kill();p.wait(timeout=5)
+          PY
+          /usr/bin/python3 -m py_compile "$RUNNER_TEMP/r7-route.py"
+          combined=0
+          for mode in profile contacts; do
+            raw="$RUNNER_TEMP/r7-atspi-raw-$mode"
+            home="$RUNNER_TEMP/r7-atspi-home-$mode"
+            evidence="$proof/$mode"
+            mkdir -m700 "$home" "$home/runtime" "$evidence"
+            printf '%s\n' "HOLD: $mode route incomplete" > "$evidence/result.txt"
+            set +e
+            env -i PATH=/usr/bin:/bin HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_CACHE_HOME="$home/cache" XDG_RUNTIME_DIR="$home/runtime" LANG=C.UTF-8 LC_ALL=C.UTF-8 XDG_SESSION_TYPE=x11 GPUI_RENDERER=cpu TG_OFFLINE_SEED_MESSAGES=1 \
+              timeout --kill-after=10s 255s dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' /usr/bin/python3 "$RUNNER_TEMP/r7-route.py" "$raw" "$evidence" "$TG_LAUNCHER" "$TG_EXE" "$mode" 2>&1 | tee "$evidence/route.log"
+            statuses=("${PIPESTATUS[@]}")
+            set -e
+            printf 'route_exit=%s tee_exit=%s\n' "${statuses[0]}" "${statuses[1]}" > "$evidence/exit-codes.txt"
+            if [ "${statuses[0]}" != 0 ] || [ "${statuses[1]}" != 0 ] || ! grep -Fxq "QUALIFIED stock-only native AT-SPI $mode calibration; human screenshot review required. No current-candidate or server/member-write proof." "$evidence/result.txt"; then combined=1; fi
+          done
+          find "$proof" -type f \( -name '*.png' -o -name '*.json' \) -print0 | sort -z | xargs -0 -r sha256sum > "$proof/frame-sha256.txt"
+          test "$combined" = 0
+          printf '%s\n' 'PASS: both cached older stock-only independent AT-SPI route calibrations. Not candidate/before pair, not regression or performance result.' > "$proof/result.txt"
+      - name: Upload bounded stock diagnostic
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-host-2324f114-stock-atspi-r7-qualification
+          path: ${{ runner.temp }}/r7-atspi-proof/
+          if-no-files-found: warn
+          retention-days: 3
