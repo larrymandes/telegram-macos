@@ -1,0 +1,588 @@
+name: Backend 3885 exact R8 cache visible and minimized idle observation
+on:
+  push:
+    branches: [dot-qa-backend-3885-r2]
+    paths: [.github/workflows/dot-qa-backend-3885-r9-idle.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dot-qa-backend-3885-r9-idle-observation
+  cancel-in-progress: false
+jobs:
+  exact_retained_observation:
+    if: github.repository == 'larrymandes/telegram-macos' && github.ref == 'refs/heads/dot-qa-backend-3885-r2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      BEFORE_APP: 4547e04299f7f00ca1fa46de55f2f8a7c8932b0b
+      AFTER_APP: 35559f1b562f33e72e1f9615f2b7639c63b5b081
+      LOOM_REF: 8b1e4142494e75168c4ed4ce01cc195707738e2b
+      IOS_PRIVATE_GITLINK: 32c67f0439d687ab81fb288ec40ca7df5f9d5e8b
+      IOS_PUBLIC_REF: d97259c9d03100d284a1a1fe1da3428795872cfc
+      BEFORE_KEY: host-linux-debug-swift644-4547e04299f7f00ca1fa46de55f2f8a7c8932b0b-8b1e4142494e75168c4ed4ce01cc195707738e2b-32c67f0439d687ab81fb288ec40ca7df5f9d5e8b-d97259c9d03100d284a1a1fe1da3428795872cfc-1486e6419c8c2c8c03d296047ec0dbdb1d9f5ab0b67bb2e769c4406f2da76673-dca5d572aae686907252f6eb51fee073caf7e9e88a8a8f06a45db57bf8408126
+      AFTER_KEY: host-linux-debug-swift644-35559f1b562f33e72e1f9615f2b7639c63b5b081-8b1e4142494e75168c4ed4ce01cc195707738e2b-32c67f0439d687ab81fb288ec40ca7df5f9d5e8b-d97259c9d03100d284a1a1fe1da3428795872cfc-36a3254f6f1872d4bd82daa8501de9b94a2aac81b96a78bb06930e42aed60cf7-d6a46ca9f74fdae8901032aff4da312278a51927ecaef696f7b869b8b4276e92
+      BEFORE_ARCHIVE_SHA: dca5d572aae686907252f6eb51fee073caf7e9e88a8a8f06a45db57bf8408126
+      AFTER_ARCHIVE_SHA: d6a46ca9f74fdae8901032aff4da312278a51927ecaef696f7b869b8b4276e92
+      BEFORE_BYTES: '346566012'
+      AFTER_BYTES: '346574799'
+      BEFORE_MANIFEST_FINGERPRINT: a195ad20dae5972339266952f3aaa15e8aa25564ab3016d2b9bda7cea592fbc3
+      AFTER_MANIFEST_FINGERPRINT: a49fa98c67563f8cde9aeb1312bbb04a6e292095a9bd9a90b65e0a1c3f095c47
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Record same-runner observation scope (no source checkout or full build)
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/r9-idle-proof"
+          mkdir "$proof" "$RUNNER_TEMP/r9-exact"
+          printf 'HOLD: exact retained package observation incomplete\n' > "$proof/result.txt"
+          test "$(uname -m)" = x86_64
+          . /etc/os-release
+          test "$ID" = ubuntu
+          test "$VERSION_ID" = 24.04
+          {
+            echo 'R8 producer run 52078572991, before job161029632279/cache12815372439, after job161029632538/cache12814841678.'
+            echo 'Exact packages restored only. No build, source edit, package save, live-server behavior, physical-device, member-write or performance-parity claim.'
+            echo "Before: $BEFORE_APP / $BEFORE_ARCHIVE_SHA ($BEFORE_BYTES bytes)"
+            echo "After: $AFTER_APP / $AFTER_ARCHIVE_SHA ($AFTER_BYTES bytes)"
+            echo "Loom: $LOOM_REF; private gitlink not used: $IOS_PRIVATE_GITLINK; public iOS substitute: $IOS_PUBLIC_REF"
+            echo 'Single runner and same installed host OS dependencies; two separately built exact R8 app bundles, whose bundled file hashes differ. Four independent offline sample launches ABBA: before, after, after, before. No causal protocol comparison or parity claim.'
+            uname -a; cat /etc/os-release; lscpu; free -h; df -h
+            printf 'Runner image: %s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          } > "$proof/provenance.txt"
+          cpus=$(python3 -c 'import os; s=sorted(os.sched_getaffinity(0)); assert len(s)>=2; print(",".join(map(str,s[:2])))')
+          printf 'CPU_SET=%s\n' "$cpus" >> "$GITHUB_ENV"
+          printf 'fixed affinity=%s\n' "$cpus" >> "$proof/provenance.txt"
+      - name: Restore exact before archive at original cache path (restore-only)
+        id: restore_before
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/Telegram-linux-x86_64.tar.gz
+          key: ${{ env.BEFORE_KEY }}
+          fail-on-cache-miss: true
+      - name: Verify and move before archive aside
+        env:
+          CACHE_HIT: ${{ steps.restore_before.outputs.cache-hit }}
+          MATCHED_KEY: ${{ steps.restore_before.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          test "$CACHE_HIT" = true
+          test "$MATCHED_KEY" = "$BEFORE_KEY"
+          p="$RUNNER_TEMP/Telegram-linux-x86_64.tar.gz"
+          test -f "$p"
+          test ! -L "$p"
+          test "$(stat -c%s "$p")" = "$BEFORE_BYTES"
+          printf '%s  %s\n' "$BEFORE_ARCHIVE_SHA" "$p" | sha256sum -c -
+          mv "$p" "$RUNNER_TEMP/r9-exact/before.tar.gz"
+          printf 'exact cache hit: %s\n' "$MATCHED_KEY" > "$RUNNER_TEMP/r9-idle-proof/before-cache.txt"
+      - name: Restore exact after archive at the same original cache path (restore-only)
+        id: restore_after
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/Telegram-linux-x86_64.tar.gz
+          key: ${{ env.AFTER_KEY }}
+          fail-on-cache-miss: true
+      - name: Verify and move after archive aside
+        env:
+          CACHE_HIT: ${{ steps.restore_after.outputs.cache-hit }}
+          MATCHED_KEY: ${{ steps.restore_after.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          test "$CACHE_HIT" = true
+          test "$MATCHED_KEY" = "$AFTER_KEY"
+          p="$RUNNER_TEMP/Telegram-linux-x86_64.tar.gz"
+          test -f "$p"
+          test ! -L "$p"
+          test "$(stat -c%s "$p")" = "$AFTER_BYTES"
+          printf '%s  %s\n' "$AFTER_ARCHIVE_SHA" "$p" | sha256sum -c -
+          mv "$p" "$RUNNER_TEMP/r9-exact/after.tar.gz"
+          printf 'exact cache hit: %s\n' "$MATCHED_KEY" > "$RUNNER_TEMP/r9-idle-proof/after-cache.txt"
+      - name: Install runtime and native observation tools only
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3 python3-gi gir1.2-atspi-2.0 at-spi2-core python3-pil xvfb xauth openbox imagemagick xdotool x11-utils mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji tesseract-ocr tesseract-ocr-eng dbus-x11 libasound2t64 libpulse0 libpipewire-0.3-0t64 bubblewrap xdg-dbus-proxy libwebkit2gtk-4.1-0
+          dpkg-query -W -f='${Package} ${Version}\n' | sort > "$RUNNER_TEMP/r9-idle-proof/packages.txt"
+          df -h; free -h
+      - name: Validate archive and unpack both exact app packages independently
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/r9-idle-proof"; local_root="$RUNNER_TEMP/r9-exact"
+          printf '%s  %s\n%s  %s\n' "$BEFORE_ARCHIVE_SHA" "$local_root/before.tar.gz" "$AFTER_ARCHIVE_SHA" "$local_root/after.tar.gz" | tee "$proof/archives.sha256" | sha256sum -c -
+          for name in before after; do
+            archive="$local_root/$name.tar.gz"
+            /usr/bin/python3 - "$archive" <<'PYARCHIVE'
+          import sys,tarfile
+          from pathlib import PurePosixPath
+          with tarfile.open(sys.argv[1]) as t:
+              seen=set()
+              for m in t.getmembers():
+                  p=PurePosixPath(m.name)
+                  assert p.parts and p.parts[0]=='Telegram-linux-x86_64',m.name
+                  assert not p.is_absolute() and '..' not in p.parts,m.name
+                  assert m.isfile() or m.isdir(),m.name
+                  assert not m.issym() and not m.islnk() and not (m.mode & 0o6000),m.name
+                  assert str(p) not in seen,m.name
+                  seen.add(str(p))
+              assert seen
+          PYARCHIVE
+            mkdir "$local_root/$name"
+            tar -xzf "$archive" -C "$local_root/$name" --no-same-owner --no-same-permissions
+            pack="$local_root/$name/Telegram-linux-x86_64"
+            test -z "$(find "$pack" -type l -print -quit)"
+            test -x "$pack/Telegram"
+            test -x "$pack/Telegram.bin"
+            test -x "$pack/DocumentService"
+            test -x "$pack/CallPartsService"
+            test -x "$pack/loom-webkit"
+            env -u LD_LIBRARY_PATH ldd "$pack/Telegram.bin" > "$proof/$name-ldd.txt"
+            env -u LD_LIBRARY_PATH ldd "$pack/loom-webkit" > "$proof/$name-webkit-ldd.txt"
+            if grep -q 'not found' "$proof/$name-ldd.txt" "$proof/$name-webkit-ldd.txt"; then exit 1; fi
+            for lib in libswiftCore.so libloom_gpui.so libcall_engine.so; do grep -F "$lib => $pack/lib/$lib " "$proof/$name-ldd.txt"; done
+            (cd "$pack" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$proof/$name-package-files.sha256"
+          done
+          cat > "$proof/before-original-binaries.sha256" <<'BEFOREBIN'
+          b8db9903f67241c74d16572fb5f4dffea79317578dc1fba57daa7d1106d1c58a  Telegram
+          f02de528e29b477c0f54c702f07ed6998e524f65934dd1c92bb32f52dc2f47c0  Telegram.bin
+          60e0e91671ed4099fa2da1bd1e8673467692327f538033d40f0f90409d4a2997  DocumentService
+          4373f1b3cbf8d739bb03d6c82be62e24c259705ccc3e92dbf59ff4f46dffe801  CallPartsService
+          e781e2af24d31517ec468c70799448a1a209662f2e083bbf888ea90e6cb266a3  loom-webkit
+          BEFOREBIN
+          cat > "$proof/after-original-binaries.sha256" <<'AFTERBIN'
+          b8db9903f67241c74d16572fb5f4dffea79317578dc1fba57daa7d1106d1c58a  Telegram
+          36324fa7f0b37b78e805d49ff2231ae9b56d34a23eaca0e232879024087380a2  Telegram.bin
+          60e6bfcefb7081ff5fb1d462a1f8deb8b757a1b16f4488d880c46970216be786  DocumentService
+          946ad3058b0d481be4ae7e1789fdbed4889f5ba3efe257dd3ca951ef76c39fb0  CallPartsService
+          e781e2af24d31517ec468c70799448a1a209662f2e083bbf888ea90e6cb266a3  loom-webkit
+          AFTERBIN
+          for name in before after; do
+            (cd "$local_root/$name/Telegram-linux-x86_64" && sha256sum -c "$proof/$name-original-binaries.sha256") | tee "$proof/$name-r8-binary-check.txt"
+          done
+          /usr/bin/python3 - "$proof" <<'PYMANIFEST'
+          import os,sys,hashlib,json
+          from pathlib import Path
+          proof=Path(sys.argv[1])
+          def manifest(file):
+              found={}
+              for line in file.read_text().splitlines():
+                  digest,name=line.split('  ',1)
+                  assert len(digest)==64 and all(c in '0123456789abcdef' for c in digest) and name not in found,(digest,name)
+                  found[name]=digest
+              return found
+          def fingerprint(m): return hashlib.sha256(json.dumps(sorted(m.items()),ensure_ascii=True,separators=(',',':')).encode()).hexdigest()
+          before=manifest(proof/'before-package-files.sha256'); after=manifest(proof/'after-package-files.sha256')
+          assert fingerprint(before)==os.environ['BEFORE_MANIFEST_FINGERPRINT'],'before full package file roster/digests differ from R8 proof'
+          assert fingerprint(after)==os.environ['AFTER_MANIFEST_FINGERPRINT'],'after full package file roster/digests differ from R8 proof'
+          common=before.keys()&after.keys()
+          diff={'before_files':len(before),'after_files':len(after),'same_digest':sum(before[k]==after[k] for k in common),'only_before':sorted(before.keys()-after.keys()),'only_after':sorted(after.keys()-before.keys()),'different_digests':[{'path':k,'before_sha256':before[k],'after_sha256':after[k]} for k in sorted(common) if before[k]!=after[k]],'scope':'Exact independently built R8 packages share the same host runtime during observation; differences in bundled binaries prevent causal protocol attribution.'}
+          (proof/'bundle-differences.json').write_text(json.dumps(diff,indent=2)); print(json.dumps(diff,indent=2))
+          assert len(before)==len(after)==4487 and not diff['only_before'] and not diff['only_after'] and len(diff['different_digests'])==19
+          PYMANIFEST
+          echo 'HOLD: exact package hashes and R8 file manifests verified, observations pending' > "$proof/result.txt"
+      - name: Four counterbalanced exact-package native idle observations
+        timeout-minutes: 19
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/r9-idle-proof"; local_root="$RUNNER_TEMP/r9-exact"
+          cat > "$RUNNER_TEMP/r9-observation.py" <<'PYROUTE'
+          import gi, json, os, subprocess as sp, sys, time
+          from pathlib import Path
+          from PIL import Image
+          gi.require_version('Atspi','2.0')
+          from gi.repository import Atspi, Gio, GLib
+          raw,proof,launcher,exe=map(lambda s:Path(s).resolve(),sys.argv[1:5]); route=sys.argv[5]; assert route=='contacts'; raw.mkdir(exist_ok=True); proof.mkdir(exist_ok=True)
+          assert not any(raw.iterdir()), 'raw dir must be empty'
+          expected_cpu_set=sorted(map(int,os.environ['R9_CPU_SET'].split(',')))
+          assert len(expected_cpu_set)==2 and len(set(expected_cpu_set))==2,expected_cpu_set
+          for n in ('root','sample','home','home/config','home/data','home/cache','home/runtime'): (raw/n).mkdir()
+          (raw/'home/runtime').chmod(0o700)
+          env=os.environ.copy()
+          for k in ('WAYLAND_DISPLAY','LD_LIBRARY_PATH','LOOM_GPUI_DAMAGE','TG_OFFLINE_SEED_ONLINE','TGDEV_PROFILE','TGDEV_INFO','TG_ISOLATED_PROFILE'): env.pop(k,None)
+          env.update(HOME=str(raw/'home'),XDG_CONFIG_HOME=str(raw/'home/config'),XDG_DATA_HOME=str(raw/'home/data'),XDG_CACHE_HOME=str(raw/'home/cache'),XDG_RUNTIME_DIR=str(raw/'home/runtime'),LANG='C.UTF-8',LC_ALL='C.UTF-8',GPUI_RENDERER='cpu',TG_OFFLINE_SEED_MESSAGES='1',XDG_SESSION_TYPE='x11')
+          class Hold(Exception): pass
+          def req(ok,msg):
+              if not ok: raise Hold(msg)
+          def out(*args): return sp.check_output(list(map(str,args)),text=True,timeout=10).strip()
+          def call(*args): sp.run(list(map(str,args)),check=True,timeout=15)
+          def wait(fn,label,seconds=25):
+              until=time.monotonic()+seconds
+              last=None
+              while time.monotonic()<until:
+                  try:
+                      last=fn()
+                      if last: return last
+                  except GLib.Error as e: last=str(e)
+                  time.sleep(.25)
+              raise Hold(f'{label}: timeout; last={last!r}')
+          def bus_on():
+              bus=Gio.bus_get_sync(Gio.BusType.SESSION)
+              for key,value in [('ScreenReaderEnabled',False),('IsEnabled',True)]:
+                  bus.call_sync('org.a11y.Bus','/org/a11y/bus','org.freedesktop.DBus.Properties','Set',GLib.Variant('(ssv)',('org.a11y.Status',key,GLib.Variant('b',value))),None,0,5000,None)
+              Atspi.init(); (proof/'atspi-setup.txt').write_text('Fresh private session: IsEnabled=true, ScreenReaderEnabled=false, Atspi.init()\n')
+          def norm(s): return ' '.join((s or '').split()).casefold()
+          def names(n):
+              try:
+                  a=n.get_action_iface(); return [a.get_action_name(i) for i in range(a.get_n_actions())] if a else []
+              except (AttributeError,GLib.Error): return []
+          def details(n,path):
+              c=n.get_component_iface(); r=c.get_extents(Atspi.CoordType.WINDOW) if c else None
+              frame=[r.x,r.y,r.width,r.height] if r else None
+              st=n.get_state_set(); showing=st.contains(Atspi.StateType.SHOWING); visible=st.contains(Atspi.StateType.VISIBLE)
+              try: attrs=dict(n.get_attributes() or {})
+              except (TypeError,GLib.Error): attrs={}
+              role=n.get_role_name(); node_text=''
+              if role in {'text','label','static','static text','heading'}:
+                  try:
+                      iface=n.get_text_iface(); node_text=iface.get_text(0,-1) if iface else ''
+                  except (AttributeError,GLib.Error): pass
+              return dict(path=path,role=role,name=n.get_name() or '',text=node_text or '',frame=frame,showing=showing,visible=visible,enabled=st.contains(Atspi.StateType.ENABLED),selected=st.contains(Atspi.StateType.SELECTED),checked=st.contains(Atspi.StateType.CHECKED),actions=names(n),attrs=attrs)
+          def onscreen(row):
+              f=row['frame']; return row['showing'] and row['visible'] and f and f[2]>0 and f[3]>0 and f[0]<1200 and f[1]<800 and f[0]+f[2]>0 and f[1]+f[3]>0
+          app=wm=wid=None; stage='bootstrap'; status={}
+          def own(require_active=True):
+              req(app and app.poll() is None,'Telegram exited')
+              req(Path(f'/proc/{app.pid}/exe').resolve()==exe,'wrong process executable')
+              if wid:
+                  req(out('xdotool','getwindowpid',wid)==str(app.pid),'wrong window PID')
+                  if require_active: req(out('xdotool','getactivewindow')==wid,'window not active')
+          def snapshot():
+              own(); desk=Atspi.get_desktop(0); roots=[]; pids=[]
+              if not desk: return []
+              for i in range(desk.get_child_count()):
+                  a=desk.get_child_at_index(i)
+                  if a:
+                      pid=a.get_process_id(); pids.append(pid)
+                      if pid==app.pid: roots.append(a)
+              (proof/'atspi-pids.json').write_text(json.dumps({'expected':app.pid,'observed':pids}))
+              if len(roots)!=1: return []
+              root=roots[0]; root.clear_cache(); rows=[]
+              def walk(n,path,depth):
+                  req(depth<80 and len(rows)<5000,'accessibility tree exceeded safety bound')
+                  rows.append((n,details(n,path)))
+                  for i in range(n.get_child_count()):
+                      child=n.get_child_at_index(i)
+                      if child: walk(child,path+[i],depth+1)
+              walk(root,[],0); return rows
+
+          def choose(rows,pred):
+              hits=[(n,r) for n,r in rows if onscreen(r) and pred(r)]
+              return hits[0] if len(hits)==1 else None
+          def wait_for(pred,label,seconds=25):
+              def f():
+                  rows=snapshot(); data=json.dumps([r for _,r in rows],indent=2); (proof/'last-tree.json').write_text(data)
+                  if rows: (proof/'last-nonempty-tree.json').write_text(data)
+                  return pred(rows)
+              return wait(f,label,seconds)
+          def capture(name,crop=None,expected=(),predicate=None):
+              own(); before=snapshot() if predicate else None
+              if before is not None:
+                  (proof/f'{name}-before-tree.json').write_text(json.dumps([r for _,r in before],indent=2))
+                  req(predicate(before),f'{name}: expected route state absent before captured frame')
+              call('import','-window',wid,proof/f'{name}.png')
+              rows=snapshot(); (proof/f'{name}-tree.json').write_text(json.dumps([r for _,r in rows],indent=2))
+              if predicate: req(predicate(rows),f'{name}: expected route state absent after captured frame')
+              with Image.open(proof/f'{name}.png') as im:
+                  req(im.size==(1200,800),'native screenshot geometry mismatch')
+                  if crop: im.crop(crop).convert('RGB').resize(((crop[2]-crop[0])*2,(crop[3]-crop[1])*2)).save(proof/f'{name}-ocr.png')
+              if crop:
+                  results={str(mode):out('tesseract',proof/f'{name}-ocr.png','stdout','--psm',str(mode)) for mode in (6,11)}
+                  (proof/f'{name}-ocr.txt').write_text(json.dumps(results,indent=2))
+                  req(any(all(norm(w) in norm(ocr) for w in expected) for ocr in results.values()),f'{name}: independent native OCR did not verify {expected}')
+          # Standalone helper intended to be inserted beside the existing AT-SPI capture functions.
+          # Crop is derived from the verified native header pill's measured frame; no input is dispatched here.
+          def measure_header_title(image_path, frame, expected, crop_path):
+              from PIL import Image, ImageOps
+              import subprocess as sp
+              x, y, w, h = map(int, frame)
+              box = (x+h, y+2, x+w-4, y+h//2+2)
+              with Image.open(image_path) as source:
+                  if source.size != (1200, 800) or not (0 <= box[0] < box[2] <= 1200 and 0 <= box[1] < box[3] <= 800):
+                      raise ValueError(f'Native screenshot or measured text crop invalid: {source.size}, {box}')
+                  tile = source.convert('RGB').crop(box)
+                  tile = tile.resize((tile.width*4, tile.height*4), Image.Resampling.LANCZOS)
+                  ImageOps.expand(tile, border=12, fill='white').save(crop_path)
+              def normalized(text):
+                  return ' '.join(text.split()).casefold()
+              results = {}
+              for psm in (11, 7):
+                  results[str(psm)] = sp.check_output(['tesseract', str(crop_path), 'stdout', '--psm', str(psm)], stderr=sp.DEVNULL, text=True, timeout=6).strip()
+              return {'header_frame': list(frame), 'title_crop': list(box), 'expected': expected, 'ocr': results,
+                      'matches': any(normalized(t) == normalized(expected) for t in results.values())}
+
+          # Uses existing route globals: proof, wid, own(), snapshot(), choose(), header(), call(), req().
+          def capture_header(name, label, forbidden=None):
+              import json, time
+              def get_header(rows):
+                  if forbidden and any(onscreen(r) and header(r, forbidden) for _, r in rows):
+                      return None
+                  return choose(rows, lambda r: header(r, label))
+              def stable_identity(row):
+                  return tuple(row['path']), row['role'], row['name'], tuple(row['frame']), tuple(row['actions'])
+              for attempt in range(1, 4):
+                  own()
+                  before = get_header(snapshot())
+                  if before is None:
+                      time.sleep(.35); continue
+                  prefix = proof/f'{name}-header-attempt-{attempt}'
+                  # One native screenshot, bracketed by two independent live accessibility observations.
+                  png = prefix.with_suffix('.png')
+                  call('import', '-window', wid, png)
+                  rows = snapshot(); after = get_header(rows)
+                  tree = prefix.with_name(prefix.name+'-tree.json')
+                  tree.write_text(json.dumps([r for _,r in rows], indent=2))
+                  crop = prefix.with_name(prefix.name+'-ocr.png')
+                  diagnostic = prefix.with_name(prefix.name+'-ocr.txt')
+                  if after is None or stable_identity(before[1]) != stable_identity(after[1]):
+                      diagnostic.write_text('HOLD: native header changed around image capture\n')
+                      time.sleep(.35); continue
+                  result = measure_header_title(png, after[1]['frame'], label, crop)
+                  diagnostic.write_text(json.dumps(result, indent=2))
+                  own()
+                  if result['matches']:
+                      for source, suffix in ((png,'.png'), (tree,'-tree.json'), (crop,'-ocr.png'), (diagnostic,'-ocr.txt')):
+                          (proof/f'{name}{suffix}').write_bytes(source.read_bytes())
+                      return
+                  time.sleep(.35)
+              req(False, f'{name}: independent measured-header OCR failed or live header unstable in three attempts')
+
+
+          def primary(row):
+              hits=[i for i,a in enumerate(row['actions']) if norm(a) in {'click','press','activate','select','default'}]
+              return hits[0] if row['enabled'] and len(hits)==1 else None
+          def press(match,label):
+              n,r=match; i=primary(r); req(i is not None,f'{label} has no unique enabled primary action: {r}'); own()
+              status[label]={'target':r,'index':i,'action':r['actions'][i],'accepted':None}
+              (proof/'actions.json').write_text(json.dumps(status,indent=2))
+              accepted=bool(n.get_action_iface().do_action(i)); status[label]['accepted']=accepted
+              (proof/'actions.json').write_text(json.dumps(status,indent=2))
+              req(accepted,f'{label} action refused')
+          def header(row,label):
+              x,y,w,h=row['frame']; return row['role']=='push button' and norm(row['name']) in {norm(label),norm(label+', connecting to proxy')} and 300<=x and 0<=y<=30 and 120<=w<=900 and 32<=h<=65 and x+w<=1200 and primary(row) is not None
+
+          def left_named(row,label):
+              n=norm(row['name']); want=norm(label); x,y,w,h=row['frame']; return 0<=x<300 and 0<=y<730 and x+w<=320 and (n==want or n.startswith(want+',') or n.startswith(want+' '))
+          def contact_target(rows):
+              matches=[(n,r) for n,r in rows if onscreen(r) and left_named(r,'Bob Marley')]
+              hit={}
+              for _,leaf in matches:
+                  for n,r in rows:
+                      if not onscreen(r) or primary(r) is None: continue
+                      x,y,w,h=r['frame']; p=r['path']; q=leaf['path']
+                      if q[:len(p)]!=p or not (0<=x<300 and x+w<=320 and 40<=h<=62 and 200<=w<=320): continue
+                      if any(onscreen(a) and left_named(a,'Alice Cooper') and a['path'][:len(p)]==p for _,a in rows): continue
+                      hit[tuple(p)]=(n,r)
+              return next(iter(hit.values())) if len(hit)==1 else None
+
+          def wm_state():
+              own(require_active=False)
+              props=out('xprop','-id',wid,'_NET_WM_PID','WM_NAME','WM_STATE','_NET_WM_STATE')
+              geometry=out('xwininfo','-id',wid)
+              hidden='_NET_WM_STATE_HIDDEN' in props or 'Iconic' in props
+              unmapped='IsUnMapped' in geometry or 'IsUnviewable' in geometry
+              visible='IsViewable' in geometry and not hidden and not unmapped
+              minimized=hidden and unmapped
+              q=sp.run(['xdotool','getactivewindow'],capture_output=True,text=True,timeout=10)
+              active=q.returncode==0 and q.stdout.strip()==wid
+              return {'visible':visible,'minimized':minimized,'active':active,'active_query_exit':q.returncode,'properties':props,'geometry':geometry}
+
+          def check_state(mode,name=None):
+              state=wm_state()
+              if name: (proof/f'{name}-window.json').write_text(json.dumps(state,indent=2))
+              req((state['visible'] and state['active']) if mode=='visible' else (state['minimized'] and not state['active']),f'not in required {mode} native window state')
+              return state
+
+          def proc_stat(pid):
+              # /proc stat fields 14,15,22,24: utime, stime, process start time, RSS; fields indexed after comm.
+              raw=Path(f'/proc/{pid}/stat').read_text()
+              begin,end=raw.find('('),raw.rfind(')'); f=raw[end+1:].split()
+              allowed=next((line.split(':',1)[1].strip() for line in Path(f'/proc/{pid}/status').read_text().splitlines() if line.startswith('Cpus_allowed_list:')),None)
+              req(allowed is not None,'process CPU allowed list not observed')
+              return {'pid':int(pid),'comm':raw[begin+1:end],'state':f[0],'ppid':int(f[1]),'utime_ticks':int(f[11]),'stime_ticks':int(f[12]),'starttime_ticks':int(f[19]),'rss_pages':int(f[21]),'cpus_allowed_list':allowed}
+
+          def sample_process_tree(root_pid):
+              # Only PID/PPID from runner process table; CPU details exclusively from this app's observed descendants.
+              by_parent={}
+              for line in out('ps','-e','-o','pid=,ppid=').splitlines():
+                  fields=line.split()
+                  if len(fields)!=2 or not all(v.isdigit() for v in fields): continue
+                  pid,ppid=map(int,fields); by_parent.setdefault(ppid,[]).append(pid)
+              todo=[root_pid]; seen=set(); records=[]; vanished=[]
+              while todo:
+                  pid=todo.pop()
+                  if pid in seen: continue
+                  seen.add(pid); todo.extend(by_parent.get(pid,[]))
+                  try: records.append(proc_stat(pid))
+                  except OSError: vanished.append(pid)
+              root=[r for r in records if r['pid']==root_pid]
+              req(len(root)==1,'app vanished during process sampling')
+              req(sorted(os.sched_getaffinity(root_pid))==expected_cpu_set,'app CPU affinity differs from the intended fixed two CPUs')
+              return {'monotonic_s':time.monotonic(),'app':root[0],'descendants':sorted([r for r in records if r['pid']!=root_pid],key=lambda x:x['pid']),'vanished_during_scan':vanished}
+
+          def idle_observation(mode,starttime):
+              interval=5; seconds=60; hz=os.sysconf('SC_CLK_TCK'); pagesize=os.sysconf('SC_PAGE_SIZE')
+              path=proof/f'idle-{mode}-samples.jsonl'; samples=[]; deadline=None
+              with path.open('w') as stream:
+                  for i in range(seconds//interval+1):
+                      if deadline is not None: time.sleep(max(0,deadline+interval*i-time.monotonic()))
+                      state=check_state(mode,f'idle-{mode}-sample-{i}')
+                      row=sample_process_tree(app.pid); req(row['app']['starttime_ticks']==starttime,'app PID identity changed')
+                      if deadline is None: deadline=row['monotonic_s']
+                      row['mode']=mode; row['index']=i; row['wm_visible']=state['visible']; row['wm_minimized']=state['minimized']; row['wm_active']=state['active']
+                      samples.append(row); stream.write(json.dumps(row)+'\n'); stream.flush()
+              first,last=samples[0],samples[-1]; elapsed=last['monotonic_s']-first['monotonic_s']; req(elapsed>=59.9,'idle interval too short')
+              def ticks(r): return r['utime_ticks']+r['stime_ticks']
+              app_ticks=ticks(last['app'])-ticks(first['app']); req(app_ticks>=0,'app CPU tick counter regressed')
+              kids_ticks=0; observed=set(); churn=[]
+              for l,r in zip(samples,samples[1:]):
+                  a={(v['pid'],v['starttime_ticks']):v for v in l['descendants']}; b={(v['pid'],v['starttime_ticks']):v for v in r['descendants']}
+                  observed.update(set(a)|set(b)); appeared=set(b)-set(a); disappeared=set(a)-set(b)
+                  if appeared or disappeared: churn.append({'interval':r['index'],'appeared':sorted(appeared),'disappeared':sorted(disappeared)})
+                  for ident in set(a)&set(b):
+                      delta=ticks(b[ident])-ticks(a[ident]); req(delta>=0,'descendant CPU tick counter regressed'); kids_ticks+=delta
+              result={'mode':mode,'pid':app.pid,'exe':str(exe),'starttime_ticks':starttime,'samples':len(samples),'sample_spacing_target_s':interval,'elapsed_s':elapsed,'clock_ticks_per_second':hz,'app_ticks':app_ticks,'app_one_core_pct':app_ticks/hz/elapsed*100,'app_rss_start_bytes':first['app']['rss_pages']*pagesize,'app_rss_end_bytes':last['app']['rss_pages']*pagesize,'observed_descendant_ticks_lower_bound':kids_ticks,'observed_descendant_one_core_pct_lower_bound':kids_ticks/hz/elapsed*100,'observed_descendant_identities':sorted(observed),'descendant_churn':churn,'scope':'App process exact CPU ticks; descendants are observed lower bound, short-lived/external brokers not fully accounted. Same runner descriptive observation, not protocol cost or parity.'}
+              (proof/f'idle-{mode}-summary.json').write_text(json.dumps(result,indent=2)); return result
+
+          try:
+              bus_on()
+              with (proof/'app.log').open('w') as log:
+                  wm=sp.Popen(['openbox','--sm-disable'],stdout=log,stderr=sp.STDOUT,env=env); time.sleep(1)
+                  app=sp.Popen([str(launcher),'--root',str(raw/'root'),'--sample',str(raw/'sample'),'--open','chat.screen','--peer','4302737396','--day','--size','1200x800'],stdout=log,stderr=sp.STDOUT,env=env)
+                  def ready():
+                      req(app.poll() is None,'app exited before seed')
+                      if 'OfflineAccountSeed: switched to the offline account' not in (proof/'app.log').read_text(errors='replace'): return None
+                      z=sp.run(['xdotool','search','--all','--onlyvisible','--pid',str(app.pid),'--name','^Telegram'],capture_output=True,text=True,timeout=3)
+                      ids=[x for x in z.stdout.split() if x.isdigit()]; return ids[0] if len(ids)==1 else None
+                  wid=wait(ready,'seed/unique native window',75); call('xdotool','windowactivate','--sync',wid); own()
+                  geo=dict(v.split('=',1) for v in out('xdotool','getwindowgeometry','--shell',wid).splitlines() if '=' in v)
+                  req((geo.get('WIDTH'),geo.get('HEIGHT'))==('1200','800'),'unexpected native geometry')
+                  (proof/'window.txt').write_text(f'PID={app.pid} WID={wid}\nEXE={exe}\n'+str(geo))
+                  affinity=sorted(os.sched_getaffinity(app.pid)); req(affinity==expected_cpu_set,'actual app CPU affinity does not match fixed CPUs')
+                  (proof/'app-affinity.json').write_text(json.dumps({'pid':app.pid,'requested':expected_cpu_set,'effective':affinity,'proc_status_Cpus_allowed_list':proc_stat(app.pid)['cpus_allowed_list']},indent=2))
+                  stage='group'; gp=lambda rows:choose(rows,lambda r:header(r,'Lab Group'))
+                  wait_for(gp,'exact Lab Group header'); capture_header('01-group','Lab Group')
+                  stage='contacts'
+                  def radio(rows): return choose(rows,lambda r:r['role']=='radio button' and norm(r['name'])=='contacts' and primary(r) is not None and not (r['selected'] or r['checked']))
+                  tab=wait_for(radio,'unselected Contacts radio button'); press(tab,'contacts-tab')
+                  def contacts(rows):
+                      selected=choose(rows,lambda r:r['role']=='radio button' and norm(r['name'])=='contacts' and (r['selected'] or r['checked']))
+                      chats=choose(rows,lambda r:r['role']=='radio button' and norm(r['name'])=='chats')
+                      return selected and chats and not (chats[1]['selected'] or chats[1]['checked']) and all(any(onscreen(r) and left_named(r,name) for _,r in rows) for name in ('Alice Cooper','Bob Marley'))
+                  wait_for(contacts,'Contacts selected + Alice and Bob sidebar rows'); capture('03-contacts',(0,0,300,730),('Contacts','Alice Cooper','Bob Marley'),predicate=contacts)
+                  stage='bob'; bob=wait_for(lambda rows:contact_target(rows) if contacts(rows) else None,'unique Bob row/owner action in selected Contacts'); press(bob,'bob-contact-row')
+                  wait_for(lambda rows:choose(rows,lambda r:header(r,'Bob Marley')) if not any(onscreen(r) and header(r,'Lab Group') for _,r in rows) else None,'Bob chat header with group no longer active'); capture_header('04-bob-chat','Bob Marley',forbidden='Lab Group')
+                  stage='idle-visible'; own()
+                  starttime=proc_stat(app.pid)['starttime_ticks']
+                  time.sleep(15)
+                  req(contacts(snapshot()),'Contacts context lost before visible idle')
+                  capture_header('05-visible-before','Bob Marley',forbidden='Lab Group')
+                  visible=idle_observation('visible',starttime)
+                  req(contacts(snapshot()),'Contacts context lost after visible idle')
+                  capture_header('06-visible-after','Bob Marley',forbidden='Lab Group')
+                  stage='minimize'; own(); call('xdotool','windowminimize','--sync',wid)
+                  wait(lambda:(lambda s:s['minimized'] and not s['active'])(wm_state()),'window manager confirmed minimized/unviewable and inactive state',5)
+                  check_state('minimized','minimized-settled-start'); time.sleep(10)
+                  stage='idle-minimized'; minimized=idle_observation('minimized',starttime)
+                  stage='restore'; own(require_active=False); call('xdotool','windowactivate','--sync',wid)
+                  wait(lambda: (lambda s:s['visible'] and s['active'])(wm_state()),'window manager restored visible+active',8)
+                  check_state('visible','restored'); req(contacts(snapshot()),'Contacts context lost after restore')
+                  capture_header('07-restored','Bob Marley',forbidden='Lab Group')
+                  req(proc_stat(app.pid)['starttime_ticks']==starttime,'app identity changed after restore')
+                  (proof/'idle-pair.json').write_text(json.dumps({'visible':visible,'minimized':minimized},indent=2))
+                  stage='quit'; own()
+                  # Preserve identities of tracked descendants plus current process tree before clean shutdown.
+                  observed=set(map(tuple,visible['observed_descendant_identities']))|set(map(tuple,minimized['observed_descendant_identities']))
+                  observed.update((x['pid'],x['starttime_ticks']) for x in sample_process_tree(app.pid)['descendants'])
+                  call('xdotool','key','--clearmodifiers','ctrl+q'); app.wait(timeout=20); req(app.returncode==0,'unclean app exit')
+                  def lingering_descendants():
+                      alive=[]
+                      for pid,start in observed:
+                          try:
+                              p=proc_stat(pid)
+                              if p['starttime_ticks']==start and p['state']!='Z': alive.append(p)
+                          except OSError: pass
+                      return alive
+                  linger=lingering_descendants()
+                  for _ in range(10):
+                      if not linger: break
+                      time.sleep(.5); linger=lingering_descendants()
+                  (proof/'post-exit-descendants.json').write_text(json.dumps({'observed':sorted(observed),'still_alive':linger},indent=2))
+                  if linger:
+                      (proof/'lingering-descendants.json').write_text(json.dumps(linger,indent=2)); req(False,'observed descendant remained alive after clean app exit; do not contaminate next sample')
+                  (proof/'result.txt').write_text('OBSERVED exact retained package: verified Contacts/Bob, 60s visible + 60s minimized, restored Bob and clean exit. Descriptive CPU observation only.\n')
+          except Exception as e:
+              (proof/'result.txt').write_text(f'HOLD stage={stage}: {type(e).__name__}: {e}\n'); print('HOLD',stage,e,flush=True)
+              if wid and app and app.poll() is None:
+                  try: capture('hold-'+stage)
+                  except Exception as capture_error: print('HOLD snapshot failed',capture_error,flush=True)
+              raise
+          finally:
+              for p in (app,wm):
+                  if p and p.poll() is None:
+                      p.terminate()
+                      try:p.wait(timeout=5)
+                      except sp.TimeoutExpired:p.kill();p.wait(timeout=5)
+          PYROUTE
+          /usr/bin/python3 -m py_compile "$RUNNER_TEMP/r9-observation.py"
+          sha256sum "$RUNNER_TEMP/r9-observation.py" > "$proof/observation-script.sha256"
+          combined=0; count=0
+          for revision in before after after before; do
+            count=$((count+1)); name="0$count-$revision"
+            pack="$local_root/$revision/Telegram-linux-x86_64"
+            (cd "$pack" && sha256sum -c --quiet "$proof/$revision-package-files.sha256")
+            raw="$RUNNER_TEMP/r9-raw-$name"; home="$RUNNER_TEMP/r9-home-$name"; evidence="$proof/$name"
+            mkdir -m700 "$home" "$home/runtime" "$evidence"
+            echo "HOLD: $name incomplete" > "$evidence/result.txt"
+            touch "$evidence/route.log"
+            set +e
+            # Same fixed CPU affinity and runtime, but entirely separate D-Bus/X server/sample roots.
+            (cd "$RUNNER_TEMP" && env -i PATH=/usr/bin:/bin HOME="$home" R9_CPU_SET="$CPU_SET" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_CACHE_HOME="$home/cache" XDG_RUNTIME_DIR="$home/runtime" LANG=C.UTF-8 LC_ALL=C.UTF-8 XDG_SESSION_TYPE=x11 GPUI_RENDERER=cpu TG_OFFLINE_SEED_MESSAGES=1 \
+              timeout --kill-after=10s 245s taskset -c "$CPU_SET" dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' /usr/bin/python3 "$RUNNER_TEMP/r9-observation.py" "$raw" "$evidence" "$pack/Telegram" "$pack/Telegram.bin" contacts) 2>&1 | tee "$evidence/route.log"
+            statuses=("${PIPESTATUS[@]}")
+            set -e
+            printf 'observation_exit=%s tee_exit=%s\n' "${statuses[0]}" "${statuses[1]}" > "$evidence/exit-codes.txt"
+            if [ "${statuses[0]}" != 0 ] || [ "${statuses[1]}" != 0 ] || ! grep -Fxq 'OBSERVED exact retained package: verified Contacts/Bob, 60s visible + 60s minimized, restored Bob and clean exit. Descriptive CPU observation only.' "$evidence/result.txt"; then combined=1; fi
+            # No lingering previous Telegram process may contaminate the next measurement.
+            if test -s "$evidence/lingering-descendants.json" || pgrep -x Telegram.bin >/dev/null; then
+              echo 'HOLD: unexpected lingering Telegram process; stop further measurements' | tee "$proof/result.txt"; combined=1; break
+            fi
+          done
+          sha256sum -c "$proof/archives.sha256"
+          for name in before after; do (cd "$local_root/$name/Telegram-linux-x86_64" && sha256sum -c --quiet "$proof/$name-package-files.sha256"); done
+          printf 'combined=%s observations_attempted=%s\n' "$combined" "$count" > "$proof/driver-status.txt"
+          # Summarize actual observations without a fabricated performance pass/fail threshold.
+          /usr/bin/python3 - "$proof" <<'PYSUMMARY'
+          import json,sys,statistics
+          from pathlib import Path
+          proof=Path(sys.argv[1]); groups={'before':[],'after':[]}
+          for d in sorted(proof.glob('0?-*')):
+              file=d/'idle-pair.json'
+              if not file.exists() or not (d/'result.txt').read_text().startswith('OBSERVED'): continue
+              p=json.loads(file.read_text()); a,b=p['visible'],p['minimized']
+              assert a['pid']==b['pid'] and a['starttime_ticks']==b['starttime_ticks'] and a['exe']==b['exe']
+              assert a['samples']==13 and b['samples']==13 and a['elapsed_s']>=59.9 and b['elapsed_s']>=59.9
+              rev=d.name.split('-',1)[1]
+              assert not json.loads((d/'post-exit-descendants.json').read_text())['still_alive']
+              affinity=json.loads((d/'app-affinity.json').read_text()); assert affinity['pid']==a['pid'] and affinity['requested']==affinity['effective'] and len(affinity['effective'])==2
+              groups[rev].append({'run':d.name,'visible':a,'minimized':b})
+          def describe(values):
+              return {'values':values,'median':statistics.median(values),'range':[min(values),max(values)]} if values else None
+          summary={'scope':'Single-runner ABBA descriptive app CPU and observed descendant lower-bound observations; same installed host runtime, separately built R8 bundles with 19 differing files, not parity or causal protocol performance proof. No source was rebuilt.','observations':groups,'descriptive':{}}
+          for rev,runs in groups.items():
+              summary['descriptive'][rev]={mode:{metric:describe([r[mode][metric] for r in runs]) for metric in ('app_one_core_pct','observed_descendant_one_core_pct_lower_bound')} for mode in ('visible','minimized')}
+          if all(len(v)==2 for v in groups.values()):
+              summary['median_after_minus_before_app_percentage_points']={mode:summary['descriptive']['after'][mode]['app_one_core_pct']['median']-summary['descriptive']['before'][mode]['app_one_core_pct']['median'] for mode in ('visible','minimized')}
+          (proof/'observations.json').write_text(json.dumps(summary,indent=2)); print(json.dumps(summary['descriptive'],indent=2))
+          PYSUMMARY
+          find "$proof" -type f \( -name '*.png' -o -name '*.json' -o -name '*.jsonl' \) -print0 | sort -z | xargs -0 -r sha256sum > "$proof/evidence.sha256"
+          if (( combined != 0 || count != 4 )); then echo 'HOLD: one or more exact-cache observation runs incomplete; retain partial data only' | tee "$proof/result.txt"; exit 1; fi
+          echo 'OBSERVED: four exact-cache ABBA samples, native same-chat visible/minimized/restored state and CPU ticks recorded; descriptive only, no parity threshold or new source proof.' | tee "$proof/result.txt"
+      - name: Upload bounded observation evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: backend-3885-r9-exact-cache-idle-observation
+          path: ${{ runner.temp }}/r9-idle-proof/
+          if-no-files-found: warn
+          retention-days: 3
