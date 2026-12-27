@@ -1,0 +1,499 @@
+name: Native TelegramHost backend context before and after R2
+on:
+  push:
+    branches: [dot-qa-backend-3885-r2]
+    paths: [.github/workflows/dot-qa-backend-3885-r2-full.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dot-qa-backend-3885-r2-full
+  cancel-in-progress: false
+jobs:
+  native:
+    if: github.repository == 'larrymandes/telegram-macos' && github.ref == 'refs/heads/dot-qa-backend-3885-r2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - revision: before
+            repository: TelegramMessenger/telegram-macos
+            app_ref: 4547e04299f7f00ca1fa46de55f2f8a7c8932b0b
+          - revision: after
+            repository: larrymandes/telegram-macos
+            app_ref: 35559f1b562f33e72e1f9615f2b7639c63b5b081
+    env:
+      APP_REF: ${{ matrix.app_ref }}
+      LOOM_REF: 8b1e4142494e75168c4ed4ce01cc195707738e2b
+      IOS_PRIVATE_GITLINK: 32c67f0439d687ab81fb288ec40ca7df5f9d5e8b
+      IOS_PUBLIC_REF: d97259c9d03100d284a1a1fe1da3428795872cfc
+      JOBS: '3'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ matrix.repository }}
+          ref: ${{ matrix.app_ref }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Select and verify exact Swift compiler
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          bin="$HOME/swift-6.4.4-RELEASE-ubuntu24.04/usr/bin"
+          test -x "$bin/swift" && test -x "$bin/swiftc" && test -x "$bin/plutil"
+          export PATH="$bin:$PATH"
+          hash -r
+          for tool in swift swiftc plutil; do test "$(command -v "$tool")" = "$bin/$tool"; done
+          swift --version | tee proof/swift-version.txt
+          grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)' proof/swift-version.txt
+          swiftc --version
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
+          printf 'SWIFT_BIN=%s\n' "$bin" >> "$GITHUB_ENV"
+      - name: Tools and runtime
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          df -h; free -h
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ca-certificates curl git python3 python3-pil clang-18 lld-18 lld llvm-18 cmake ninja-build meson nasm gperf make perl patch pkg-config gcc g++ libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwebkit2gtk-4.1-dev bubblewrap xdg-dbus-proxy binutils libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev xvfb xauth openbox imagemagick xdotool x11-utils mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji tesseract-ocr tesseract-ocr-eng dbus-x11
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install 1.96.1 --profile minimal
+          rustup default 1.100.0
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          test "$(command -v plutil)" = "$SWIFT_BIN/plutil"
+          pkg-config --exists 'webkit2gtk-4.1 >= 2.40' gtk+-3.0 javascriptcoregtk-4.1 libsoup-3.0
+          pkg-config --modversion webkit2gtk-4.1 gtk+-3.0 javascriptcoregtk-4.1 libsoup-3.0
+          swift --version; cargo --version; df -h; free -h
+          dpkg-query -W -f='${Package} ${Version}\n' | sort > proof/packages.txt
+          sha256sum proof/packages.txt
+      - name: Verify converter and exact public sources
+        run: |
+          set -euo pipefail
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          swift --version | grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)'
+          test "$(command -v plutil)" = "$SWIFT_BIN/plutil"
+          python3 -c 'import plistlib,pathlib; pathlib.Path("/tmp/tg-plutil-source.plist").write_bytes(plistlib.dumps({"ok":True}))'
+          plutil -convert binary1 -o /tmp/tg-plutil-binary.plist /tmp/tg-plutil-source.plist
+          python3 -c 'import plistlib,pathlib; b=pathlib.Path("/tmp/tg-plutil-binary.plist").read_bytes(); assert b.startswith(b"bplist00") and plistlib.loads(b)=={"ok":True}'
+          test "$(git rev-parse HEAD)" = "$APP_REF"
+          git config --global url."https://github.com/".insteadOf 'git@github.com:'
+          paths=(packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr)
+          git submodule update --init --jobs "$JOBS" -- "${paths[@]}"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_REF"
+          for path in "${paths[@]}"; do
+            expected=$(git ls-tree "$APP_REF" "$path" | awk '{print $3}')
+            actual=$(git -C "$path" rev-parse HEAD)
+            test "$actual" = "$expected"
+            printf '%s %s\n' "$path" "$actual"
+          done
+          test "$(git ls-tree "$APP_REF" submodules/telegram-ios | awk '{print $3}')" = "$IOS_PRIVATE_GITLINK"
+          git clone --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout --detach "$IOS_PUBLIC_REF"
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_PUBLIC_REF"
+          ipaths=(third-party/mtproto-engine third-party/td/td)
+          git -C submodules/telegram-ios submodule update --init -- "${ipaths[@]}"
+          for path in "${ipaths[@]}"; do
+            expected=$(git -C submodules/telegram-ios ls-tree "$IOS_PUBLIC_REF" "$path" | awk '{print $3}')
+            actual=$(git -C "submodules/telegram-ios/$path" rev-parse HEAD)
+            test "$actual" = "$expected"
+          done
+          { echo "App: $APP_REF"; echo "Loom: $LOOM_REF"; echo "Private iOS gitlink not used: $IOS_PRIVATE_GITLINK"; echo "Public iOS substitute: $IOS_PUBLIC_REF"; git submodule status; git -C submodules/telegram-ios submodule status; swift --version; rustup toolchain list; cargo --version; uname -a; cat /etc/os-release; } > proof/provenance.txt
+          cat proof/provenance.txt
+          printf 'TELEGRAM_ENGINE=%s\n' "$RUNNER_TEMP/engine" >> "$GITHUB_ENV"
+      - name: Stage official engine
+        run: |
+          set -euo pipefail
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          swift --version | grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)'
+          python3 -B tools/engine/stage.py "$TELEGRAM_ENGINE" 2>&1 | tee proof/engine.log
+          test -f "$TELEGRAM_ENGINE/Package.swift"
+          if test -d "$TELEGRAM_ENGINE/cache/lean-4.36.0"; then rm -rf -- "$TELEGRAM_ENGINE/cache/lean-4.36.0"; fi
+          df -h
+          free -h
+      - name: Source-build full app and real helpers
+        run: |
+          set -euo pipefail
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          swift --version | grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)'
+          export CC=clang-18 CXX=clang++-18
+          logfile="$RUNNER_TEMP/full-build.log"
+          python3 -B packages/TelegramHost/build.py --engine "$TELEGRAM_ENGINE" --jobs "$JOBS" > "$logfile" 2>&1 &
+          build=$!
+          while kill -0 "$build" 2>/dev/null; do
+            sleep 60
+            echo "Build heartbeat $(date -u +%FT%TZ)"
+            tail -5 "$logfile" || true
+            df -h "$GITHUB_WORKSPACE"; free -h
+          done
+          set +e
+          wait "$build"; rc=$?
+          set -e
+          tail -2000 "$logfile" > proof/build-tail.log
+          grep -E 'Build complete|error:|fatal error:|No space left' "$logfile" | tail -200 > proof/build-summary.log || true
+          test "$rc" -eq 0
+          git status --short --untracked-files=no >> proof/provenance.txt
+          git submodule status >> proof/provenance.txt
+          git -C submodules/telegram-ios submodule status >> proof/provenance.txt
+          for path in packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr; do
+            test "$(git -C "$path" rev-parse HEAD)" = "$(git ls-tree "$APP_REF" "$path" | awk '{print $3}')"
+          done
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_PUBLIC_REF"
+          for path in third-party/mtproto-engine third-party/td/td; do
+            test "$(git -C "submodules/telegram-ios/$path" rev-parse HEAD)" = "$(git -C submodules/telegram-ios ls-tree "$IOS_PUBLIC_REF" "$path" | awk '{print $3}')"
+          done
+          git diff --ignore-submodules --exit-code -- .
+          app="$(realpath packages/TelegramHost/.build/debug/Telegram)"
+          test -x "$app"; test -x "$(dirname "$app")/DocumentService"
+          test -x "$(dirname "$app")/loom-webkit"
+          sha256sum "$app" "$(dirname "$app")/DocumentService" >> proof/provenance.txt
+          printf 'TG_APP=%s\n' "$app" >> "$GITHUB_ENV"
+          df -h; free -h
+      - name: Prepare full-app evidence
+        if: always() && env.TG_APP != ''
+        run: |
+          set -euo pipefail
+          mkdir -p proof/routes
+          printf '%s\n' 'HOLD until full-app named routes, exact commit and screenshots are verified. No live server, physical device, real send/mutations, member-write or online-count claim.' > proof/routes/result.txt
+          export LD_LIBRARY_PATH="$(realpath "$SWIFT_BIN/../lib/swift/linux"):$GITHUB_WORKSPACE/core-xprojects/calls/build/x64/lib:$GITHUB_WORKSPACE/packages/Loom/Devkit/gpui/target/release${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          ldd "$TG_APP" | tee proof/ldd.txt
+          if grep -q 'not found' proof/ldd.txt; then exit 1; fi
+          grep -F "$(realpath "$SWIFT_BIN/../lib/swift/linux")/libswiftCore.so" proof/ldd.txt
+      - name: Build standalone driver and run named mock screens first
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$(realpath "$SWIFT_BIN/../lib/swift/linux"):$GITHUB_WORKSPACE/core-xprojects/calls/build/x64/lib:$GITHUB_WORKSPACE/packages/Loom/Devkit/gpui/target/release${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export LOOM_HOST_LIBRARY="$GITHUB_WORKSPACE/packages/Loom/Devkit/gpui/target/release"
+          export GPUI_RENDERER=cpu LOOM_PORTABLE=1
+          build="$RUNNER_TEMP/loom-driver-build"
+          state=proof/routes/driver-status.txt
+          printf '%s\n' 'HOLD: driver has not completed' > "$state"
+          df -h "$RUNNER_TEMP" | tee proof/routes/driver-disk.txt
+          available=$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')
+          if (( available < 4*1024*1024 )); then
+            printf '%s\n' 'HOLD: less than 4 GiB free disk for standalone driver; preserve real app evidence' > "$state"
+            exit 0
+          fi
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          args=(--package-path packages/Loom/Devkit/desktop --scratch-path "$build" --manifest-cache none
+                --product LoomDesktop --jobs "$JOBS" -Xswiftc -use-ld=lld -Xlinker -z -Xlinker nostart-stop-gc
+                -Xlinker -lfreetype -Xlinker -lfontconfig)
+          set +e
+          timeout --kill-after=10s 35m swift build "${args[@]}" >"$RUNNER_TEMP/driver-build.log" 2>&1 &
+          p=$!
+          while kill -0 "$p" 2>/dev/null; do
+            sleep 30
+            tail -3 "$RUNNER_TEMP/driver-build.log" || true
+            df -h "$RUNNER_TEMP"
+          done
+          wait "$p"
+          rc=$?
+          set -e
+          tail -600 "$RUNNER_TEMP/driver-build.log" > proof/routes/driver-build-tail.log
+          if test "$rc" -ne 0; then
+            printf 'HOLD: standalone driver build exit %s; preserve real app evidence\n' "$rc" > "$state"
+            exit 0
+          fi
+          desktop="$build/debug/LoomDesktop"
+          if ! test -x "$desktop"; then
+            printf '%s\n' 'HOLD: exact standalone driver executable missing' > "$state"
+            exit 0
+          fi
+          export LOOM_DESKTOP="$(realpath "$desktop")"
+          sha256sum "$LOOM_DESKTOP" > proof/routes/driver-executable.sha256
+          failed=0
+          for screen in contacts.list peer.info.page; do
+            set +e
+            timeout --kill-after=5s 45s dbus-run-session -- xvfb-run -a tools/loom/loom drive "$screen" >"proof/routes/driver-$screen.txt" 2>&1
+            rc=$?
+            set -e
+            printf '\nExit: %s. Mock-driver output only, not full-app or native input proof.\n' "$rc" >>"proof/routes/driver-$screen.txt"
+            if test "$rc" -ne 0; then failed=1; fi
+          done
+          if test "$failed" -eq 0; then
+            printf '%s\n' 'PASS: both mock screens loaded by official named driver before actual app runs' > "$state"
+          else
+            printf '%s\n' 'HOLD: at least one named mock screen driver run failed; preserve real app evidence' > "$state"
+          fi
+      - name: Actual built TelegramHost named control routes and native window proof
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$(realpath "$SWIFT_BIN/../lib/swift/linux"):$GITHUB_WORKSPACE/core-xprojects/calls/build/x64/lib:$GITHUB_WORKSPACE/packages/Loom/Devkit/gpui/target/release${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export TG_APP="$(realpath "$TG_APP")"
+          export RAW_ROUTE="$RUNNER_TEMP/backend-qa"
+          export ROUTE_PROOF="$PWD/proof/routes"
+          mkdir -p "$RAW_ROUTE" "$ROUTE_PROOF"
+          cat > "$RUNNER_TEMP/backend_routes.py" <<'PY'
+          import json, math, os, re, subprocess as sp, sys, time
+          from pathlib import Path
+          from PIL import Image
+
+          raw=Path(os.environ['RAW_ROUTE'])
+          proof=Path(os.environ['ROUTE_PROOF'])
+          app=Path(os.environ['TG_APP']).resolve()
+          W,H=1200,800
+          readiness='OfflineAccountSeed: switched to the offline account'
+          group='4302737396'
+          rows={}
+          def check(v,msg):
+              if not v: raise RuntimeError(msg)
+          def env_for(name):
+              root=raw/name
+              root.mkdir()
+              for n in ('root','sample','home','home/config','home/data','home/cache','home/runtime'):
+                  (root/n).mkdir()
+              (root/'home/runtime').chmod(0o700)
+              env=os.environ.copy()
+              for key in ('WAYLAND_DISPLAY','LOOM_GPUI_DAMAGE','TG_OFFLINE_SEED_ONLINE'):
+                  env.pop(key,None)
+              env.update(HOME=str(root/'home'),XDG_CONFIG_HOME=str(root/'home/config'),
+                         XDG_DATA_HOME=str(root/'home/data'),XDG_CACHE_HOME=str(root/'home/cache'),
+                         XDG_RUNTIME_DIR=str(root/'home/runtime'),LANG='C.UTF-8',LC_ALL='C.UTF-8',
+                         GPUI_RENDERER='cpu',TG_OFFLINE_SEED_MESSAGES='1',XDG_SESSION_TYPE='x11',
+                         SWIFT_DETERMINISTIC_HASHING='1')
+              return root,env
+          def argv(root):
+              return [str(app),'--root',str(root/'root'),'--sample',str(root/'sample'),
+                      '--open','chat.screen','--peer',group,'--day','--size',f'{W}x{H}']
+          def run(args,**kw):
+              return sp.run([str(x) for x in args],check=True,text=True,**kw)
+          def visible_rows(tree,selector):
+              return [r for r in tree if r.get('visible') is True and selector(r)]
+          def unique(tree,selector,name):
+              choices=visible_rows(tree,selector)
+              check(len(choices)==1,f'{name}: wanted 1 visible semantic target, got {len(choices)}')
+              row=choices[0]
+              f=row.get('frame')
+              check(isinstance(f,list) and len(f)==4 and all(isinstance(n,(int,float)) and math.isfinite(n) for n in f),
+                    f'{name}: no numeric frame')
+              x,y,w,h=f
+              check(x>=0 and y>=0 and w>=1 and h>=1 and x+w<=W+0.01 and y+h<=H+0.01,
+                    f'{name}: visible target bounds outside viewport')
+              return row
+          def words(row):
+              return ' '.join(str(row.get(k,'')) for k in ('label','text')).casefold()
+          def contains(tree,needle,rect=None):
+              for r in tree:
+                  if not r.get('visible') or needle.casefold() not in words(r): continue
+                  if rect:
+                      f=r.get('frame',[])
+                      if len(f)!=4: continue
+                      x,y,w,h=f; a,b,c,d=rect
+                      if x+w<=a or x>=c or y+h<=b or y>=d: continue
+                  return True
+              return False
+          def shot_check(path,native=False):
+              with Image.open(path) as im:
+                  valid=[(W,H)] if native else [(W,H),(2*W,2*H)]
+                  check(im.size in valid,f'{path.name}: unexpected pixel dimensions {im.size}')
+                  return im.width//W
+          def ocr(path,rect,needle,phase):
+              box=tuple(int(x) for x in rect)
+              check(0<=box[0]<box[2]<=W and 0<=box[1]<box[3]<=H,f'{phase}: invalid crop')
+              cropped=proof/f'{phase}-ocr-crop.png'
+              factor=shot_check(path)
+              with Image.open(path) as im:
+                  pixels=tuple(x*factor for x in box)
+                  im.crop(pixels).convert('RGB').resize(((box[2]-box[0])*2,(box[3]-box[1])*2)).save(cropped)
+              text=run(['tesseract',cropped,'stdout','--psm','11'],capture_output=True,timeout=12).stdout
+              (proof/f'{phase}-ocr.txt').write_text(text)
+              check(needle.casefold() in ' '.join(text.split()).casefold(),f'{phase}: missing observed {needle!r}')
+          def capture(name,ids=()):
+              root,env=env_for('capture-'+name)
+              image=proof/f'{name}.png'
+              tree=proof/f'{name}.json'
+              cmd=argv(root)+['--wait','8','--wait','4']
+              for id in ids:
+                  check(isinstance(id,str) and bool(id) and not id.startswith('-'), 'invalid element id')
+                  cmd+=['--tap',id,'--wait','4','--wait','2']
+              cmd+=['--shot',str(image),'--tree',str(tree)]
+              (proof/f'{name}-command.json').write_text(json.dumps(cmd,indent=2))
+              with (proof/f'{name}.log').open('w') as log:
+                  run(['timeout','--kill-after=5s','100s','dbus-run-session','--','xvfb-run','-a','-s',
+                       '-screen 0 1440x900x24 -nolisten tcp',*cmd],
+                      env=env,stdout=log,stderr=sp.STDOUT,timeout=110)
+              log=(proof/f'{name}.log').read_text(errors='replace')
+              check(readiness in log,f'{name}: no offline readiness')
+              check('cannot tap #' not in log,f'{name}: element tap failed')
+              shot_check(image)
+              t=json.loads(tree.read_text())
+              check(isinstance(t,list) and bool(t),f'{name}: empty tree')
+              return image,t
+          def group_pill(tree):
+              return unique(tree,lambda r:r.get('id') in ('bar.pill','glass.pill'),'chat header pill')
+          def group_start():
+              image,t=capture('group')
+              check(contains(t,'Lab Group',(300,0,W,180)), 'group title not visible in chat header')
+              pill=group_pill(t)
+              rows['pill']=pill
+              ocr(image,(300,0,W,180),'Lab Group','group-title')
+              return t
+          def profile():
+              image,p=capture('profile',[rows['pill']['id']])
+              check(visible_rows(p,lambda r:r.get('id')=='peerHeader'),'profile peerHeader not visible')
+              check(contains(p,'Lab Group',(300,0,W,H)), 'Lab Group identity not visible in profile area')
+              name=unique(p,lambda r:r.get('id')=='peerHeader:identity:name','profile identity label')
+              rows['profile']=name
+              x,y,w,h=name['frame']
+              rect=(max(300,int(x)-20),max(0,int(y)-15),min(W,math.ceil(x+w)+20),min(H,math.ceil(y+h)+15))
+              ocr(image,rect,'Lab Group','profile-identity')
+          def named_contact(tree,id,name):
+              row=unique(tree,lambda r:str(r.get('id'))==id,f'{name} contact row')
+              x,y,w,h=row['frame']
+              check(name.casefold() in words(row) or contains(tree,name,(x,y,x+w,y+h)),f'{name}: contact row label not established')
+              return row
+          def contacts(t):
+              tab=unique(t,lambda r:r.get('label')=='Contacts' and r.get('role')=='radioButton' and
+                         str(r.get('id','')).startswith('tabs.item.'),'Contacts radio tab')
+              rows['contacts_tab']=tab
+              image,c=capture('contacts',[tab['id']])
+              for k,id,label in [('alice','7770002','Alice Cooper'),('bob','7770003','Bob Marley')]:
+                  row=named_contact(c,id,label)
+                  rows[k]=row
+                  x,y,w,h=row['frame']; rect=(int(x),int(y),math.ceil(x+w),math.ceil(y+h))
+                  ocr(image,rect,label,'contact-'+k)
+              image,b=capture('bob',[tab['id'],rows['bob']['id']])
+              check(contains(b,'Bob Marley',(300,0,W,180)), 'Bob Marley chat title not visible')
+              rows['bob_pill']=group_pill(b)
+              ocr(image,(300,0,W,180),'Bob Marley','bob-chat-title')
+          def contacts_aux():
+              # Independent official named page diagnostic. This is not a Contacts tab or native input proof:
+              # StartPages installs Platform.headless and stubs only originally unavailable actions.
+              root,env=env_for('page-contacts')
+              pages=root/'pages.jsonl'
+              pages.write_text(json.dumps({'id':'contacts.list','state':{'visible':True,'openOnPress':True},'click':['7770003']})+'\n')
+              cmd=[str(app),'--root',str(root/'root'),'--sample',str(root/'sample'),'--day','--size',f'{W}x{H}',
+                   '--pages',str(pages),'--press-pages','--shot',str(proof/'contacts-press-pages.png')]
+              with (proof/'contacts-press-pages.log').open('w') as log:
+                  run(['timeout','--kill-after=5s','95s','dbus-run-session','--','xvfb-run','-a','-s',
+                       '-screen 0 1440x900x24 -nolisten tcp',*cmd],env=env,stdout=log,stderr=sp.STDOUT,timeout=105)
+              log=(proof/'contacts-press-pages.log').read_text(errors='replace')
+              check(readiness in log and 'page-press' in log,'named page press was not observed')
+              check('page-action ' not in log and 'page-effect asks its caller' not in log,'diagnostic hit unimplemented action or missing caller')
+              hits=re.findall(r'page-shown (\{.+\})',log)
+              answers=[json.loads(line).get('answer','') for line in hits]
+              check(len(answers)==1 and answers[0].startswith('opened ') and 'chat' in answers[0].casefold(),
+                    'named page diagnostic did not demonstrate opened chat: '+str(answers))
+              print('AUX named contact row opened chat in real compiled app, but headless diagnostic is not native input or actual tab proof:',answers,flush=True)
+          def get_out(cmd,**kw):
+              return sp.check_output([str(x) for x in cmd],text=True,timeout=10,**kw).strip()
+          def native():
+              root,env=env_for('native-group')
+              with (proof/'native-group.log').open('w') as log:
+                  wm=sp.Popen(['openbox','--sm-disable'],stdout=log,stderr=sp.STDOUT,env=env)
+                  time.sleep(1)
+                  check(wm.poll() is None,'window manager did not start')
+                  a=sp.Popen(argv(root),stdout=log,stderr=sp.STDOUT,env=env)
+                  try:
+                      deadline=time.monotonic()+70
+                      wins=[]
+                      while time.monotonic()<deadline:
+                          check(a.poll() is None,'native app exited before readiness')
+                          text=(proof/'native-group.log').read_text(errors='replace')
+                          if readiness in text:
+                              z=sp.run(['xdotool','search','--all','--onlyvisible','--pid',str(a.pid),'--name','^Telegram'],
+                                       capture_output=True,text=True,timeout=3)
+                              wins=[w for w in z.stdout.split() if w.isdigit()]
+                              if len(wins)==1: break
+                          time.sleep(1)
+                      check(len(wins)==1,'native Telegram window missing or ambiguous')
+                      wid=wins[0]
+                      def own():
+                          check(a.poll() is None,'native app terminated')
+                          check(get_out(['xdotool','getwindowpid',wid])==str(a.pid),'wrong window PID')
+                          check(Path(f'/proc/{a.pid}/exe').resolve()==app,'wrong live executable')
+                          check(get_out(['xdotool','getactivewindow'])==wid,'native window not active')
+                          geom=dict(v.split('=',1) for v in get_out(['xdotool','getwindowgeometry','--shell',wid]).splitlines() if '=' in v)
+                          check(int(geom['WIDTH'])==W and int(geom['HEIGHT'])==H,'native geometry differs from calibrated viewport')
+                      run(['xdotool','windowactivate','--sync',wid],timeout=10)
+                      time.sleep(8)
+                      own()
+                      (proof/'native-group-process.txt').write_text(f'PID={a.pid} WID={wid}\n{app}\n'+get_out(['xprop','-id',wid,'_NET_WM_PID','WM_NAME'])+'\n'+get_out(['xdotool','getwindowgeometry',wid])+'\n')
+                      result=proof/'native-group.png'
+                      run(['import','-window',wid,result],timeout=15)
+                      shot_check(result,native=True)
+                      ocr(result,(300,0,W,180),'Lab Group','native-group-title')
+                      # Account is offline; this is a fixed real-window idle measurement, not a parity claim.
+                      def cpu():
+                          f=Path(f'/proc/{a.pid}/stat').read_text().rsplit(')',1)[1].split()
+                          return int(f[11])+int(f[12]),time.monotonic()
+                      tick0,t0=cpu()
+                      time.sleep(60)
+                      own()
+                      tick1,t1=cpu()
+                      (proof/'native-group-idle.json').write_text(json.dumps({'app_ticks':tick1-tick0,'elapsed_seconds':t1-t0,
+                           'one_core_pct':(tick1-tick0)/os.sysconf('SC_CLK_TCK')/(t1-t0)*100,
+                           'scope':'visible idle app process only, independent runner; no same-machine comparative parity claim'},indent=2))
+                      run(['xdotool','key','--clearmodifiers','ctrl+q'],timeout=5)
+                      a.wait(timeout=20)
+                      check(a.returncode==0,'native app unclean exit')
+                  finally:
+                      if a.poll() is None:
+                          a.terminate()
+                          try: a.wait(timeout=5)
+                          except sp.TimeoutExpired: a.kill(); a.wait(timeout=4)
+                      if wm.poll() is None:
+                          wm.terminate()
+                          try: wm.wait(timeout=4)
+                          except sp.TimeoutExpired: wm.kill(); wm.wait(timeout=4)
+          if __name__=='__main__':
+              if len(sys.argv)>1 and sys.argv[1]=='native':
+                  native()
+              else:
+                  status={}
+                  def attempt(name,task):
+                      try:
+                          result=task()
+                          status[name]={'ok':True}
+                          print('PASS',name,flush=True)
+                          return result
+                      except Exception as e:
+                          status[name]={'ok':False,'reason':str(e)}
+                          print('HOLD',name,e,flush=True)
+                          return None
+                  t=attempt('group',group_start)
+                  if t is not None:
+                      attempt('profile',profile)
+                      attempt('contacts',lambda:contacts(t))
+                  if not status.get('contacts',{}).get('ok'):
+                      attempt('contacts_aux',contacts_aux)
+                  (proof/'route-targets.json').write_text(json.dumps(rows,indent=2))
+                  (proof/'semantic-status.json').write_text(json.dumps(status,indent=2))
+                  if not all(status.get(k,{}).get('ok') for k in ('group','profile','contacts')):
+                      sys.exit(1)
+          PY
+          python3 -m py_compile "$RUNNER_TEMP/backend_routes.py"
+          set +e
+          python3 "$RUNNER_TEMP/backend_routes.py"
+          semantic_rc=$?
+          timeout --kill-after=5s 190s dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' python3 "$RUNNER_TEMP/backend_routes.py" native
+          native_rc=$?
+          set -e
+          printf 'named_routes=%s native_window=%s\n' "$semantic_rc" "$native_rc" > proof/routes/exit-codes.txt
+          find proof/routes -maxdepth 1 -type f \( -name '*.png' -o -name '*.json' \) -print0 | sort -z | xargs -0 -r sha256sum > proof/routes/frame-sha256.txt
+          if test "$semantic_rc" -ne 0 || test "$native_rc" -ne 0 || ! grep -Fxq 'PASS: both mock screens loaded by official named driver before actual app runs' proof/routes/driver-status.txt; then
+            printf '%s\n' 'HOLD: driver, route or native window not fully verified. Preserve independent evidence and report exact blockers. Auxiliary page clicks or mock driver do not substitute for the actual tab route.' > proof/routes/result.txt
+            exit 1
+          fi
+          printf '%s\n' 'QUALIFIED real built app sample: named --tap chat header → Lab Group profile; fresh group → Contacts tab → Bob Marley chat, screenshot/tree and OCR results. Independent X11 native sample launch/idle/quit verified. Input used official full-app semantic capture mode, not physical mouse. No member write, real server, online-count manager read or physical hardware claim. Human review of original screenshots and comparison to other build mandatory.' > proof/routes/result.txt
+          cat proof/routes/result.txt
+      - name: Upload bounded proof
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: backend-3885-full-${{ matrix.revision }}-${{ matrix.app_ref }}
+          path: proof/
+          if-no-files-found: warn
+          retention-days: 3
