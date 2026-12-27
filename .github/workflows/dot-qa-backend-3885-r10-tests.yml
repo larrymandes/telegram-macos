@@ -1,0 +1,314 @@
+name: Native backend context candidate tests R10
+on:
+  push:
+    branches: [dot-qa-backend-3885-r2]
+    paths: ['.github/workflows/dot-qa-backend-3885-r10-tests.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dot-qa-backend-3885-r10-tests
+  cancel-in-progress: false
+jobs:
+  native:
+    name: Native candidate tests (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        suite: [backend, appwiring, moderation]
+    if: github.repository == 'larrymandes/telegram-macos' && github.ref == 'refs/heads/dot-qa-backend-3885-r2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      BASE_REF: 7c165ed8951a891126155844c6ba2b7b87c61f4c
+      APP_REF: 3627bb721711208f33ed87cb33c108c1908501d2
+      LOOM_REF: 352b934c7837bc68d828ea7ca05b403dfac044e1
+      IOS_PRIVATE_GITLINK: 32c67f0439d687ab81fb288ec40ca7df5f9d5e8b
+      IOS_PUBLIC_REF: d97259c9d03100d284a1a1fe1da3428795872cfc
+      JOBS: '3'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: larrymandes/telegram-macos
+          ref: 3627bb721711208f33ed87cb33c108c1908501d2
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Select and verify exact Swift compiler
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          bin="$HOME/swift-6.4.4-RELEASE-ubuntu24.04/usr/bin"
+          test -x "$bin/swift" && test -x "$bin/swiftc" && test -x "$bin/plutil"
+          export PATH="$bin:$PATH"
+          hash -r
+          for tool in swift swiftc plutil; do test "$(command -v "$tool")" = "$bin/$tool"; done
+          swift --version | tee proof/swift-version.txt
+          grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)' proof/swift-version.txt
+          swiftc --version
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
+          printf 'SWIFT_BIN=%s\n' "$bin" >> "$GITHUB_ENV"
+      - name: Tools and runtime
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          df -h; free -h
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ca-certificates curl git python3 clang-18 lld-18 lld llvm-18 cmake ninja-build meson nasm gperf make perl patch pkg-config gcc g++ libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwebkit2gtk-4.1-dev bubblewrap xdg-dbus-proxy binutils libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev xvfb xauth openbox imagemagick xdotool x11-utils mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji tesseract-ocr tesseract-ocr-eng dbus-x11
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install 1.96.1 --profile minimal
+          rustup default 1.100.0
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          test "$(command -v plutil)" = "$SWIFT_BIN/plutil"
+          pkg-config --exists 'webkit2gtk-4.1 >= 2.40' gtk+-3.0 javascriptcoregtk-4.1 libsoup-3.0
+          pkg-config --modversion webkit2gtk-4.1 gtk+-3.0 javascriptcoregtk-4.1 libsoup-3.0
+          swift --version; cargo --version; df -h; free -h
+          dpkg-query -W -f='${Package} ${Version}\n' | sort > proof/packages.txt
+          sha256sum proof/packages.txt
+      - name: Verify converter and exact public sources
+        run: |
+          set -euo pipefail
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          swift --version | grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)'
+          test "$(command -v plutil)" = "$SWIFT_BIN/plutil"
+          python3 -c 'import plistlib,pathlib; pathlib.Path("/tmp/tg-plutil-source.plist").write_bytes(plistlib.dumps({"ok":True}))'
+          plutil -convert binary1 -o /tmp/tg-plutil-binary.plist /tmp/tg-plutil-source.plist
+          python3 -c 'import plistlib,pathlib; b=pathlib.Path("/tmp/tg-plutil-binary.plist").read_bytes(); assert b.startswith(b"bplist00") and plistlib.loads(b)=={"ok":True}'
+          test "$(git rev-parse HEAD)" = "$APP_REF"
+          git config --global url."https://github.com/".insteadOf 'git@github.com:'
+          paths=(packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr)
+          git submodule update --init --jobs "$JOBS" -- "${paths[@]}"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_REF"
+          for path in "${paths[@]}"; do
+            expected=$(git ls-tree "$APP_REF" "$path" | awk '{print $3}')
+            actual=$(git -C "$path" rev-parse HEAD)
+            test "$actual" = "$expected"
+            printf '%s %s\n' "$path" "$actual"
+          done
+          test "$(git ls-tree "$APP_REF" submodules/telegram-ios | awk '{print $3}')" = "$IOS_PRIVATE_GITLINK"
+          git clone --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout --detach "$IOS_PUBLIC_REF"
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_PUBLIC_REF"
+          ipaths=(third-party/mtproto-engine third-party/td/td)
+          git -C submodules/telegram-ios submodule update --init -- "${ipaths[@]}"
+          for path in "${ipaths[@]}"; do
+            expected=$(git -C submodules/telegram-ios ls-tree "$IOS_PUBLIC_REF" "$path" | awk '{print $3}')
+            actual=$(git -C "submodules/telegram-ios/$path" rev-parse HEAD)
+            test "$actual" = "$expected"
+          done
+          { echo "Base: $BASE_REF"; echo "App candidate: $APP_REF"; echo "Pinned private iOS gitlink: $(git ls-tree "$APP_REF" submodules/telegram-ios | awk '{print $3}')"; echo "Loom: $LOOM_REF"; echo "Public iOS substitute: $IOS_PUBLIC_REF"; git submodule status; git -C submodules/telegram-ios submodule status; swift --version; rustup toolchain list; cargo --version; uname -a; cat /etc/os-release; } > proof/provenance.txt
+          cat proof/provenance.txt
+          printf 'TELEGRAM_ENGINE=%s\n' "$RUNNER_TEMP/engine" >> "$GITHUB_ENV"
+      - name: Stage official engine
+        id: stage
+        run: |
+          set -euo pipefail
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          swift --version | grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)'
+          python3 -B tools/engine/stage.py "$TELEGRAM_ENGINE" 2>&1 | tee proof/engine.log
+          test -f "$TELEGRAM_ENGINE/Package.swift"
+          if test -d "$TELEGRAM_ENGINE/cache/lean-4.36.0"; then rm -rf -- "$TELEGRAM_ENGINE/cache/lean-4.36.0"; fi
+          df -h
+          free -h
+      - name: Confirm exact source changes and size
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$BASE_REF"
+          git diff --stat "$BASE_REF" "$APP_REF" | tee proof/source-stat.txt
+          git diff --name-only "$BASE_REF" "$APP_REF" | tee proof/source-files.txt
+          git diff --check "$BASE_REF" "$APP_REF"
+          git diff --numstat "$BASE_REF" "$APP_REF" -- '*.swift' | tee proof/swift-delta.txt
+          python3 -B - <<'PY' | tee proof/swift-delta-check.txt
+          from pathlib import Path
+          totals = {"production": 0, "tests": 0}
+          for row in Path("proof/swift-delta.txt").read_text().splitlines():
+              added, removed, path = row.split("\t", 2)
+              assert added.isdigit() and removed.isdigit(), row
+              kind = "tests" if "Tests" in Path(path).parts else "production"
+              totals[kind] += int(added) - int(removed)
+          print("Actual Swift line delta against exact synced base:", totals, "total:", sum(totals.values()))
+          assert totals["production"] < 0 and sum(totals.values()) < 0, totals
+          PY
+          python3 -B tools/lint-swift-size --ci 2>&1 | tee proof/swift-size.log
+          uname -a; cat /etc/os-release
+          test "$(uname -m)" = x86_64
+          . /etc/os-release
+          test "$ID" = ubuntu && test "$VERSION_ID" = 24.04
+      - name: Build native engine Rust libraries
+        run: |
+          set -euo pipefail
+          export CC=clang-18 CXX=clang++-18
+          cd "$TELEGRAM_ENGINE/native"
+          cargo build --release --jobs "$JOBS" --target-dir "$TELEGRAM_ENGINE/native/target" 2>&1 | tee "$GITHUB_WORKSPACE/proof/engine-native.log"
+          find target/release -maxdepth 1 -type f \( -name '*.a' -o -name '*.so' \) -exec sha256sum {} + | tee "$GITHUB_WORKSPACE/proof/engine-native.sha256"
+          test -s "$GITHUB_WORKSPACE/proof/engine-native.sha256"
+          df -h; free -h
+      - name: Build real call and speech libraries for UI-dependent suites
+        if: matrix.suite != 'backend'
+        run: |
+          set -euo pipefail
+          export CC=clang-18 CXX=clang++-18
+          python3 -B core-xprojects/calls/calls.py core-xprojects/calls/build --arch x64 --jobs "$JOBS" 2>&1 | tee proof/calls-build.log
+          bash core-xprojects/speech-native/speech-native/build.sh "$PWD/third-party/speech-native" "$PWD/core-xprojects/speech-native/build" 2>&1 | tee proof/speech-build.log
+          calls="$PWD/core-xprojects/calls/build/x64"
+          test -s "$calls/lib/libcall_engine.so"
+          test -s "$PWD/core-xprojects/speech-native/build/libtelegram_speech.a"
+          sha256sum "$calls/lib/libcall_engine.so" "$PWD/core-xprojects/speech-native/build/libtelegram_speech.a" > proof/client-library.sha256
+          printf 'CLIENT_CALLS_LIBRARY=%s\nVOICE_OPUS_LIBRARY=%s\n' "$calls/lib" "$calls" >> "$GITHUB_ENV"
+          df -h; free -h
+      - name: Run exact selected candidate XCTest cases
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          swift --version | grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)'
+          export CC=clang-18 CXX=clang++-18
+          export LD_LIBRARY_PATH="${CLIENT_CALLS_LIBRARY:+$CLIENT_CALLS_LIBRARY:}$TELEGRAM_ENGINE/native/target/release:$(realpath "$SWIFT_BIN/../lib/swift/linux")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          case "$SUITE" in
+            backend)
+              package=packages/TelegramCoreBackend
+              expected_count=20
+              printf '%s\n' \
+                'LoomEngineHooksTests/testASessionBelongsToOneHostAndGoesWithIt' \
+                'LoomEngineHooksTests/testConfigurationValuesKeepTheirKindAndTheirLimits' \
+                'LoomEngineHooksTests/testReadsWithoutAHostStayEmpty' \
+                'LoomEngineHooksTests/testNamesComeFromTheHostOnceItIsThere' \
+                'LoomEngineHooksTests/testAnActionWithoutAHostIsReportedAndNeverConfirmed' \
+                'LoomEngineHooksTests/testThePageAnswersItsReadsOnEveryRoute' \
+                'LoomCommunityReadTests/testLiveCommunitiesFollowStoredPeersInMembershipOrder' \
+                'LoomCommunityReadTests/testHiddenChannelFollowsOnlyItsCurrentCommunity' \
+                'LoomCommunityReadTests/testRecentInlineBotsTrackPeerChangesAndKeepRatingsInListOrder' \
+                'CommunityMemberCountsTests/testOnlyGroupsThatNeedAnInviteShowAMemberCount' \
+                'CommunityMemberCountsTests/testEachMemberCountIsRequestedOnce' \
+                'PeerScreensTests/testAnswerOfThePickerKeepsOrderAndSkipsWhatIsNoPeer' \
+                'PeerScreensTests/testRecordsNamePicturesLikeTheScreens' \
+                'PeerScreensTests/testOnlySavedMessagesAndRepliesGetALookOfTheirOwn' \
+                'AdminRightsTests/testTheTableHoldsEveryRightTheCoreCanSet' \
+                'AdminRightsTests/testTheNamesTheDocumentsMayUseAreTheTableAndTheOldAlias' \
+                'AdminRightsTests/testMemberErrorsKeepTheirCodes' \
+                'AdminRightsTests/testTheRightsAnOwnerHoldsAreAllOfThemExceptStayingAnonymous' \
+                'AdminRightsTests/testAnAdminHoldsExactlyTheListedRightsAndOthersNone' \
+                'LoomAppDataAppBackendTests/testModerationHidesMembersAndModeratorsAndStopsAtThePageLimit' > proof/expected-tests.txt
+              ;;
+            appwiring)
+              package=packages/AppWiring
+              expected_count=8
+              test -n "$CLIENT_CALLS_LIBRARY" && test -n "$VOICE_OPUS_LIBRARY"
+              printf '%s\n' \
+                'DataWiringTests/testTheBackendUsesTheAccountAndItsOwnMemberManager' \
+                'DataWiringTests/testARecordOfAPersonHasEveryValueUnderItsName' \
+                'DataWiringTests/testTheDataOfTheAccountKnowsWhichChatsAreHidden' \
+                'ContextWiringTests/testAHiddenChatLeavesTheRecentOnesUntilItIsShownAgain' \
+                'PageWiringTests/testStatisticsAndPermissionsStayWithTheOpeningPageAndAccount' \
+                'PageWiringTests/testTheSettingsOfAHiddenChannelStayClosed' \
+                'PageWiringTests/testANewGroupNamesThePeopleTheServerLeftOut' \
+                'PageWiringTests/testOnlyPeopleWhoCouldNotBeAddedAreOfferedTheLink' > proof/expected-tests.txt
+              ;;
+            moderation)
+              package=packages/PeerModerationUI
+              expected_count=18
+              test -n "$CLIENT_CALLS_LIBRARY" && test -n "$VOICE_OPUS_LIBRARY"
+              printf '%s\n' \
+                'ChannelParticipantModerationMenuTests/testMissingSnapshotNeverOffersOwnerOrUneditableAdminActions' \
+                'ChannelParticipantModerationMenuTests/testOrdinaryAndEditableMembersEnableSameGuardedItemsOnlyAfterLookup' \
+                'ChannelParticipantModerationMenuTests/testAllowedHistoricalSnapshotStillRequiresFreshAuthorization' \
+                'ChannelParticipantModerationMenuTests/testFailedMissingMismatchedAndRevokedLookupsRemoveOnlyModeration' \
+                'ChannelParticipantModerationMenuTests/testDeniedDeletedAuthorSubmenuIsPrunedWithoutRemovingOtherTargets' \
+                'ChannelParticipantModerationMenuTests/testSynchronousDenialBeforeAttachmentAndEmptyCompletionArePruned' \
+                'ChannelParticipantModerationMenuTests/testKnownForbiddenTargetsDoNotStartLookup' \
+                'ChannelParticipantModerationMenuTests/testMenuReleaseDisposesLookupAndIgnoresLateResult' \
+                'ChannelParticipantModerationMenuTests/testFreshInvocationCheckDoesNotReuseMenuAuthorization' \
+                'ChannelParticipantModerationMenuTests/testTimeoutRemovesPendingActionsWithoutBlockingCopy' \
+                'ChannelParticipantAvatarMenuTests/testLateAuthorizationPreservesAvatarSemanticBindingGuards' \
+                'AdReportTests/testReasonsKeepTheirOrderAndLeadToAnAcceptedReport' \
+                'AdReportTests/testOnlyAnAcceptedReportIsShownAsSent' \
+                'ReportFailureTests/testRefusedReportIsNotShownAsSent' \
+                'ModerationRulesTests/testAllOfferAndAuthorizationDecisionsMatchOriginal' \
+                'ModerationRulesTests/testForbiddenTargetsAndOwnersRemainForbidden' \
+                'ModerationRulesTests/testEveryRightsMaskAndExpiryMatchesOriginal' \
+                'ModerationRulesTests/testVerificationDoesNotTreatMissingOrWrongBanAsSuccess' > proof/expected-tests.txt
+              ;;
+            *) echo "Unexpected shard: $SUITE" >&2; exit 1 ;;
+          esac
+          test -f "$TELEGRAM_ENGINE/Package.swift"
+          test "$(wc -l < proof/expected-tests.txt)" = "$expected_count"
+          filter="$(paste -sd'|' proof/expected-tests.txt)"
+          printf '%s\n' "$filter" > proof/test-filter.txt
+          scratch="$RUNNER_TEMP/$SUITE-spm"
+          set +e
+          swift test --package-path "$package" --scratch-path "$scratch" --manifest-cache none --jobs "$JOBS" \
+            -Xswiftc -use-ld=lld -Xlinker -z -Xlinker nostart-stop-gc -Xlinker -lfreetype -Xlinker -lfontconfig \
+            --filter "$filter" 2>&1 | tee proof/test.log
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf 'Swift test exit=%s; log exit=%s\n' "${statuses[0]}" "${statuses[1]}" | tee proof/test-exit.txt
+          python3 -B - <<'PY' | tee proof/roster-check.txt
+          from collections import Counter
+          from pathlib import Path
+          import re
+          expected = Counter(Path("proof/expected-tests.txt").read_text().splitlines())
+          assert expected and all(v == 1 for v in expected.values()), expected
+          started, passed = Counter(), Counter()
+          problems = []
+          for raw in Path("proof/test.log").read_text(errors="replace").splitlines():
+              line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw).strip()
+              if not line.startswith("Test Case '"):
+                  continue
+              match = re.fullmatch(r"Test Case '((?:\w+\.)+test\w+)' (started|passed|failed|skipped)\b.*", line)
+              if not match:
+                  problems.append(("unrecognized XCTest case line", line))
+                  continue
+              case, state = match.groups()
+              klass, method = case.rsplit(".", 1)
+              key = f"{klass.split('.')[-1]}/{method}"
+              print(key, state)
+              if state == "started":
+                  started[key] += 1
+              elif state == "passed":
+                  passed[key] += 1
+              else:
+                  problems.append((key, state))
+          for label, actual in (("starts", started), ("passes", passed)):
+              print(label, "expected", sum(expected.values()), "actual", sum(actual.values()),
+                    "missing", list((expected-actual).elements()),
+                    "unexpected or duplicate", list((actual-expected).elements()))
+          assert started == expected and passed == expected and not problems, problems
+          print("Exact roster passed: no missing, extra, duplicate, skipped or failed tests")
+          PY
+          test "${statuses[0]}" = 0 && test "${statuses[1]}" = 0
+      - name: Verify unchanged candidate sources and dependency pins
+        if: always() && steps.stage.outcome == 'success'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_REF"
+          git diff --ignore-submodules --exit-code -- .
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_REF"
+          test "$(git ls-tree "$APP_REF" submodules/telegram-ios | awk '{print $3}')" = "$IOS_PRIVATE_GITLINK"
+          for path in packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr; do
+            test "$(git -C "$path" rev-parse HEAD)" = "$(git ls-tree "$APP_REF" "$path" | awk '{print $3}')"
+          done
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_PUBLIC_REF"
+          for path in third-party/mtproto-engine third-party/td/td; do
+            test "$(git -C "submodules/telegram-ios/$path" rev-parse HEAD)" = "$(git -C submodules/telegram-ios ls-tree "$IOS_PUBLIC_REF" "$path" | awk '{print $3}')"
+          done
+          git status --short --untracked-files=no >> proof/provenance.txt
+          git submodule status >> proof/provenance.txt
+          git -C submodules/telegram-ios submodule status >> proof/provenance.txt
+          printf 'Exact tracked app sources and selected gitlinks unchanged\n' | tee proof/unchanged.txt
+      - name: Upload candidate evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: backend-3885-r10-candidate-${{ matrix.suite }}-3627bb72
+          path: proof/
+          if-no-files-found: error
+          retention-days: 7
