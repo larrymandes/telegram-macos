@@ -1,0 +1,927 @@
+# R12 exact official adffc93 BEFORE only; scoped CI environment correction, not a new app revision.
+# Exact historical R11 linker artifact gates this single baseline attempt.
+# No source patches, injected linker flags, binaries borrowed from other builds, or
+# candidate dispatch. The canonical engine is passed to the host but not inherited by helper
+# SwiftPM processes. Keep pre-existing standalone driver, package/cache and native route gates.
+name: Native TelegramHost R12 exact R11 baseline, scoped standalone bridge
+on:
+  push:
+    branches: [dot-qa-backend-3885-r2]
+    paths: [.github/workflows/dot-qa-backend-3885-r12-before.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dot-qa-backend-3885-r12-before
+  cancel-in-progress: false
+jobs:
+  native:
+    if: github.repository == 'larrymandes/telegram-macos' && github.ref == 'refs/heads/dot-qa-backend-3885-r2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      R12_ACTIVATION: BASELINE_ADFFC_R11_LINKER_EVIDENCE_REVIEWED
+      APP_REF: adffc93f4d13e9fa9cd0cb963fbf77257a12116e
+      LOOM_REF: 352b934c7837bc68d828ea7ca05b403dfac044e1
+      IOS_PRIVATE_GITLINK: 32c67f0439d687ab81fb288ec40ca7df5f9d5e8b
+      IOS_PUBLIC_REF: d97259c9d03100d284a1a1fe1da3428795872cfc
+      JOBS: '2'
+      MAX_PACKAGE_BYTES: '490000000'
+      CACHE_LIMIT_BYTES: '9000000000'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Require explicit activation and attest the immutable R11 failure before any build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$R12_ACTIVATION" = 'BASELINE_ADFFC_R11_LINKER_EVIDENCE_REVIEWED'
+          test "$APP_REF" = 'adffc93f4d13e9fa9cd0cb963fbf77257a12116e'
+          mkdir -p "$RUNNER_TEMP/r12-prior"
+          cd "$RUNNER_TEMP/r12-prior"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52126270206/attempts/1/jobs" > jobs.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52126270206/artifacts" > metadata.json
+          python3 - <<'PYMETA'
+          import json, os
+          jobs=json.load(open('jobs.json'))['jobs']
+          j,=[j for j in jobs if j['id']==161182440881]
+          assert (j['run_id'],j['run_attempt'],j['head_sha'],j['status'],j['conclusion'])==(52126270206,1,'2818c689caea4f4648942a75ca47a303bef82411','completed','failure')
+          a,=[a for a in json.load(open('metadata.json'))['artifacts'] if a['id']==17987353851]
+          assert (a['id'],a['name'],a['size_in_bytes'],a['digest'],a['expired'])==(17987353851,'backend-3885-r11-before-'+os.environ['APP_REF'],75746,'sha256:cd79605976f96bd71e7145ef36e0a5e245ef9494cfa59bd9fb3ed54d9135b128',False)
+          assert a['workflow_run']['id']==52126270206 and a['workflow_run']['head_sha']==j['head_sha']
+          PYMETA
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17987353851/zip" > prior.zip
+          echo 'cd79605976f96bd71e7145ef36e0a5e245ef9494cfa59bd9fb3ed54d9135b128  prior.zip' | sha256sum -c -
+          python3 - <<'PYPRIOR' | tee verification.txt
+          import os,re,zipfile,hashlib
+          with zipfile.ZipFile('prior.zip') as z:
+              read=lambda name:z.read(name).decode()
+              assert read('graph/exit.txt')=='swiftpm_exit=0\n'
+              assert read('build-attempts.txt').splitlines()[0]=='attempt=initial jobs=2 exit=1'
+              assert read('provenance.txt').splitlines()[:4]==['App: '+os.environ['APP_REF'],'Loom: '+os.environ['LOOM_REF'],'Private iOS gitlink not used: '+os.environ['IOS_PRIVATE_GITLINK'],'Public iOS substitute: '+os.environ['IOS_PUBLIC_REF']]
+              t=read('build-initial-tail.log')
+              assert hashlib.sha256(z.read('build-initial-tail.log')).hexdigest()=='4060fa2b7c1c961abedcee012b23c49d952f310f33d76fee282ffccb8af342c4'
+              names=re.findall(r"CallAudioService-product: .*?error: undefined reference to '([^']+)'",t)
+              assert len(names)==95 and len(set(names))==75 and {'loom_bridge_free','loom_bridge_read'}<=set(names)
+              assert all(x.startswith(('telegram_','loom_bridge_')) for x in names)
+              command,=[s for s in t.splitlines() if 'swiftc -target' in s and 'CallAudioService.LinkFileList' in s]
+              assert '-lcall_media' in command and 'loom_bridge' not in command and 'libloom_gpui' not in command
+              assert "'--product', 'CallAudioService'" in t.splitlines()[-1] and t.splitlines()[-1].endswith('returned non-zero exit status 1.')
+              print('Verified R11 run 52126270206 attempt 1 job 161182440881 artifact 17987353851: 95 references, 75 distinct bridge symbols. Visible swiftc command contains no explicit bridge flag; response files unavailable. This is BEFORE evidence only.')
+          PYPRIOR
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.APP_REF }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Select and verify exact Swift compiler
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          bin="$HOME/swift-6.4.4-RELEASE-ubuntu24.04/usr/bin"
+          test -x "$bin/swift" && test -x "$bin/swiftc" && test -x "$bin/plutil"
+          export PATH="$bin:$PATH"
+          hash -r
+          for tool in swift swiftc plutil; do test "$(command -v "$tool")" = "$bin/$tool"; done
+          swift --version | tee proof/swift-version.txt
+          grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)' proof/swift-version.txt
+          swiftc --version
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
+          printf 'SWIFT_BIN=%s\n' "$bin" >> "$GITHUB_ENV"
+      - name: Tools and runtime
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          df -h; free -h
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ca-certificates curl git python3 python3-pil python3-gi gir1.2-atspi-2.0 at-spi2-core clang-18 lld-18 lld llvm-18 cmake ninja-build meson nasm gperf make perl patch pkg-config gcc g++ libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwebkit2gtk-4.1-dev bubblewrap xdg-dbus-proxy binutils libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev xvfb xauth openbox imagemagick xdotool x11-utils mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji tesseract-ocr tesseract-ocr-eng dbus-x11
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install 1.96.1 --profile minimal
+          rustup default 1.100.0
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          test "$(command -v plutil)" = "$SWIFT_BIN/plutil"
+          pkg-config --exists 'webkit2gtk-4.1 >= 2.40' gtk+-3.0 javascriptcoregtk-4.1 libsoup-3.0
+          pkg-config --modversion webkit2gtk-4.1 gtk+-3.0 javascriptcoregtk-4.1 libsoup-3.0
+          swift --version; cargo --version; df -h; free -h
+          dpkg-query -W -f='${Package} ${Version}\n' | sort > proof/packages.txt
+          sha256sum proof/packages.txt
+      - name: Verify bounded free cache headroom before expensive builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          command -v gh; command -v taskset
+          cpu_set=$(python3 -c 'import os; s=sorted(os.sched_getaffinity(0)); assert len(s)>=2; print(",".join(map(str,s[:2])))')
+          test -n "$cpu_set"
+          printf 'CPU_SET=%s\n' "$cpu_set" >> "$GITHUB_ENV"
+          printf 'Build jobs=%s; selected available CPU affinity=%s\n' "$JOBS" "$cpu_set" | tee proof/build-concurrency.txt
+          # Reserve exactly one baseline archive's maximum size, with a conservative 1GB buffer.
+          gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" > proof/cache-preflight.json || { echo 'HOLD: cannot verify free cache headroom; do not start cold build' | tee proof/result.txt; exit 1; }
+          usage=$(python3 -c 'import json; x=json.load(open("proof/cache-preflight.json"))["active_caches_size_in_bytes"]; assert type(x) is int and x>=0; print(x)')
+          if (( usage + MAX_PACKAGE_BYTES > CACHE_LIMIT_BYTES )); then echo 'HOLD: insufficient reserved free cache capacity for one exact baseline build' | tee proof/result.txt; exit 1; fi
+          printf 'Cache reserve verified: usage=%s, one-package maximum=%s, conservative limit=%s\n' "$usage" "$MAX_PACKAGE_BYTES" "$CACHE_LIMIT_BYTES" | tee -a proof/build-concurrency.txt
+      - name: Verify converter and exact public sources
+        run: |
+          set -euo pipefail
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          swift --version | grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)'
+          test "$(command -v plutil)" = "$SWIFT_BIN/plutil"
+          python3 -c 'import plistlib,pathlib; pathlib.Path("/tmp/tg-plutil-source.plist").write_bytes(plistlib.dumps({"ok":True}))'
+          plutil -convert binary1 -o /tmp/tg-plutil-binary.plist /tmp/tg-plutil-source.plist
+          python3 -c 'import plistlib,pathlib; b=pathlib.Path("/tmp/tg-plutil-binary.plist").read_bytes(); assert b.startswith(b"bplist00") and plistlib.loads(b)=={"ok":True}'
+          test "$(git rev-parse HEAD)" = "$APP_REF"
+          git merge-base --is-ancestor "$APP_REF" refs/remotes/origin/loom || { echo 'HOLD: selected commit is not on official loom history'; exit 1; }
+          git config --global url."https://github.com/".insteadOf 'git@github.com:'
+          paths=(packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr)
+          git submodule update --init --jobs "$JOBS" -- "${paths[@]}"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_REF"
+          for path in "${paths[@]}"; do
+            expected=$(git ls-tree "$APP_REF" "$path" | awk '{print $3}')
+            actual=$(git -C "$path" rev-parse HEAD)
+            test "$actual" = "$expected"
+            printf '%s %s\n' "$path" "$actual"
+          done
+          test "$(git ls-tree "$APP_REF" submodules/telegram-ios | awk '{print $3}')" = "$IOS_PRIVATE_GITLINK"
+          git clone --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout --detach "$IOS_PUBLIC_REF"
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_PUBLIC_REF"
+          ipaths=(third-party/mtproto-engine third-party/td/td)
+          git -C submodules/telegram-ios submodule update --init -- "${ipaths[@]}"
+          for path in "${ipaths[@]}"; do
+            expected=$(git -C submodules/telegram-ios ls-tree "$IOS_PUBLIC_REF" "$path" | awk '{print $3}')
+            actual=$(git -C "submodules/telegram-ios/$path" rev-parse HEAD)
+            test "$actual" = "$expected"
+          done
+          { echo "App: $APP_REF"; echo "Loom: $LOOM_REF"; echo "Private iOS gitlink not used: $IOS_PRIVATE_GITLINK"; echo "Public iOS substitute: $IOS_PUBLIC_REF"; git submodule status; git -C submodules/telegram-ios submodule status; swift --version; rustup toolchain list; cargo --version; uname -a; cat /etc/os-release; } > proof/provenance.txt
+          cat proof/provenance.txt
+          # Official package.py stages and resolves the same folder by default. Never persist TELEGRAM_ENGINE.
+          [[ -z "${TELEGRAM_ENGINE+x}" && -z "${LOOM_PORTABLE+x}" ]]
+          printf 'STAGED_ENGINE=%s\n' "$GITHUB_WORKSPACE/packages/TelegramHost/.build/engine" >> "$GITHUB_ENV"
+          cp "$RUNNER_TEMP/r12-prior/verification.txt" proof/r11-linker-prior.txt
+      - name: Stage official engine
+        run: |
+          set -euo pipefail
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          swift --version | grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)'
+          test "$STAGED_ENGINE" = "$GITHUB_WORKSPACE/packages/TelegramHost/.build/engine"
+          env -u TELEGRAM_ENGINE python3 -B tools/engine/stage.py "$STAGED_ENGINE" 2>&1 | tee proof/engine.log
+          test -f "$STAGED_ENGINE/Package.swift"
+          if test -d "$STAGED_ENGINE/cache/lean-4.36.0"; then rm -rf -- "$STAGED_ENGINE/cache/lean-4.36.0"; fi
+          df -h
+          free -h
+      - name: Resolve the staged full host's actual SwiftPM dependency graph before any heavy native build
+        id: host_graph
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          mkdir -p proof/graph
+          printf '%s\n' 'HOLD: staged TelegramHost dependency graph not qualified; no compile or link evidence' > proof/result.txt
+          test -z "${TELEGRAM_ENGINE+x}"
+          export TELEGRAM_ENGINE="$STAGED_ENGINE"  # This host graph requires the combined-window environment.
+          test "$(git rev-parse HEAD)" = "$APP_REF" && test -f "$TELEGRAM_ENGINE/Package.swift"
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          swift --version | grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)'
+          # Match Linux build.py: same package/engine and native library locations, no fake .a/.so or manifest edits.
+          export LOOM_HOST_LIBRARY="$GITHUB_WORKSPACE/packages/Loom/Devkit/gpui/target/release"
+          export CLIENT_CALLS_LIBRARY="$GITHUB_WORKSPACE/core-xprojects/calls/build/x64/lib"
+          export VOICE_OPUS_LIBRARY="$GITHUB_WORKSPACE/core-xprojects/calls/build/x64"
+          unset LOOM_ANDROID_HOST LOOM_PORTABLE
+          graph="$GITHUB_WORKSPACE/proof/graph/TelegramHost.dot"
+          # Swift 6.4.4 show-dependencies calls loadPackageGraph(); DOT emits unique nodes/edges.
+          # dump-package or resolving the root manifest alone cannot catch a transitive conflicting identity.
+          rc=0
+          taskset -c "$CPU_SET" timeout --kill-after=10s 15m swift package --package-path "$GITHUB_WORKSPACE/packages/TelegramHost" --scratch-path "$RUNNER_TEMP/r11-host-graph" --manifest-cache none show-dependencies --format dot --output-path "$graph" > proof/graph/stdout.txt 2> proof/graph/stderr.txt || rc=$?
+          printf 'swiftpm_exit=%s\n' "$rc" | tee proof/graph/exit.txt
+          if (( rc != 0 )); then tail -80 proof/graph/stderr.txt; exit "$rc"; fi
+          test -s "$graph"
+          grep -Fqx 'digraph DependenciesGraph {' "$graph"
+          for path in "$GITHUB_WORKSPACE/packages/TelegramHost" "$GITHUB_WORKSPACE/packages/TelegramCoreBackend" "$GITHUB_WORKSPACE/packages/AppWiring" "$GITHUB_WORKSPACE/packages/DocumentXPC" "$GITHUB_WORKSPACE/packages/TelegramRust" "$GITHUB_WORKSPACE/packages/WebAppUI" "$TELEGRAM_ENGINE"; do
+            grep -Fq "\"$path\" [label=" "$graph" || { echo "HOLD: expected full-host graph node missing: $path"; exit 1; }
+          done
+          sha256sum "$graph" | tee proof/graph/graph.sha256
+          git diff --ignore-submodules --exit-code HEAD -- .
+          echo 'PASS: full staged SwiftPM host graph only. No plugin compile/link, app/route, or candidate claim.' | tee proof/graph/result.txt
+          printf '%s\n' 'HOLD: full host graph resolved; official compiler, plugin link, package and native routes not yet verified' > proof/result.txt
+      - name: Verify the real TelegramRust manifest selects the two exact link modes without recompiling
+        run: |
+          set -euo pipefail
+          [[ -z "${TELEGRAM_ENGINE+x}" && -f "$STAGED_ENGINE/Package.swift" ]]
+          mkdir -p proof/bridge
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          args=(package --package-path "$GITHUB_WORKSPACE/packages/TelegramRust" --manifest-cache none dump-package)
+          env -u TELEGRAM_ENGINE swift "${args[@]}" >proof/bridge/standalone-manifest.json
+          TELEGRAM_ENGINE="$STAGED_ENGINE" swift "${args[@]}" >proof/bridge/host-manifest.json
+          python3 - <<'PYFLAGS' | tee proof/bridge/effective-settings.txt
+          import json,pathlib,os
+          def linker(mode):
+              package=json.loads(pathlib.Path(f'proof/bridge/{mode}-manifest.json').read_text())
+              target,=[t for t in package['targets'] if t['name']=='TelegramRust']
+              return [s['kind'] for s in target['settings'] if s['tool']=='linker']
+          s=linker('standalone')
+          assert {'linkedLibrary':{'_0':'loom_bridge'}} in s, s
+          search=[x['unsafeFlags']['_0'] for x in s if 'unsafeFlags' in x]
+          expected=(pathlib.Path(os.environ['GITHUB_WORKSPACE'])/'rust/app/build').resolve()
+          assert any(len(x)==2 and x[0]=='-L' and pathlib.Path(x[1]).resolve()==expected for x in search), search
+          assert linker('host')==[], linker('host')
+          print('Pinned production manifest: standalone requests -lloom_bridge and canonical archive search directory; combined host leaves the Rust bridge in its window library. Manifest-only evidence, no helper run or link claimed.')
+          PYFLAGS
+      - name: Source-build full app and helpers with bounded exact retry
+        id: source_build
+        timeout-minutes: 215
+        run: |
+          set -euo pipefail
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          swift --version | grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)'
+          export CC=clang-18 CXX=clang++-18
+          mkdir -p proof/routes
+          printf '%s\n' 'HOLD: package not yet retained and native routes not yet verified' > proof/result.txt
+          run_build() {
+            local jobs="$1" attempt="$2" logfile="$RUNNER_TEMP/full-build-$2.log" build rc
+            printf 'Starting official build.py attempt %s --jobs %s\n' "$attempt" "$jobs" | tee -a proof/build-concurrency.txt
+            env -u TELEGRAM_ENGINE taskset -c "$CPU_SET" python3 -B packages/TelegramHost/build.py --engine "$STAGED_ENGINE" --jobs "$jobs" > "$logfile" 2>&1 &
+            build=$!
+            while kill -0 "$build" 2>/dev/null; do
+              sleep 60
+              echo "Build attempt $attempt heartbeat $(date -u +%FT%TZ)"
+              tail -8 "$logfile" || true
+              df -h "$GITHUB_WORKSPACE"; free -h
+            done
+            rc=0; wait "$build" || rc=$?
+            tail -2500 "$logfile" > "proof/build-$attempt-tail.log"
+            grep -Ei 'Build complete|error:|fatal error:|No space left|SIGSEGV|_dispatch_event_loop_drain|swift-build|CallPartsService' "$logfile" | tail -250 > "proof/build-$attempt-summary.log" || true
+            printf 'attempt=%s jobs=%s exit=%s\n' "$attempt" "$jobs" "$rc" | tee -a proof/build-attempts.txt
+            return "$rc"
+          }
+          [[ -z "${TELEGRAM_ENGINE+x}" && "$(realpath "$STAGED_ENGINE")" == "$(realpath packages/TelegramHost/.build/engine)" ]]
+          package_cpu_set="$CPU_SET"
+          package_jobs="$JOBS"
+          attempt_rc=0; run_build "$JOBS" initial || attempt_rc=$?
+          if (( attempt_rc != 0 )); then
+            log="$RUNNER_TEMP/full-build-initial.log"
+            # Permit one unchanged-source incremental retry ONLY on the observed SwiftPM driver/libdispatch failure.
+            if grep -Eq 'subprocess\.CalledProcessError: Command .*CallPartsService.*died with <Signals\.SIGSEGV: 11>' "$log" && grep -Fq 'Thread 0 "swift-build"' "$log" && grep -Fq '_dispatch_event_loop_drain' "$log"; then
+              echo 'Exact previous SwiftPM/libdispatch SIGSEGV signature observed; retry once at --jobs 1 without clean, source edit or helper bypass' | tee -a proof/build-attempts.txt
+              run_build 1 retry
+              package_cpu_set="${CPU_SET%%,*}"
+              package_jobs=1
+            else
+              echo 'HOLD: initial build failed with a different signature; no retry and no product regression inference' | tee -a proof/build-attempts.txt
+              exit "$attempt_rc"
+            fi
+          fi
+          git status --short --untracked-files=no >> proof/provenance.txt
+          git submodule status >> proof/provenance.txt
+          git -C submodules/telegram-ios submodule status >> proof/provenance.txt
+          for path in packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr; do
+            test "$(git -C "$path" rev-parse HEAD)" = "$(git ls-tree "$APP_REF" "$path" | awk '{print $3}')"
+          done
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_PUBLIC_REF"
+          for path in third-party/mtproto-engine third-party/td/td; do
+            test "$(git -C "submodules/telegram-ios/$path" rev-parse HEAD)" = "$(git -C submodules/telegram-ios ls-tree "$IOS_PUBLIC_REF" "$path" | awk '{print $3}')"
+          done
+          git diff --ignore-submodules --exit-code HEAD -- .
+          for path in packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr submodules/telegram-ios submodules/telegram-ios/third-party/mtproto-engine submodules/telegram-ios/third-party/td/td; do
+            git -C "$path" diff --ignore-submodules --exit-code HEAD -- .
+          done
+          test "$(git rev-parse HEAD)" = "$APP_REF"
+          app="$(realpath packages/TelegramHost/.build/debug/Telegram)"
+          test -x "$app"; test -x "$(dirname "$app")/DocumentService"; test -x "$(dirname "$app")/CallPartsService"; test -x "$(dirname "$app")/loom-webkit"
+          sha256sum "$app" "$(dirname "$app")/DocumentService" "$(dirname "$app")/CallPartsService" "$(dirname "$app")/loom-webkit" | tee proof/raw-binaries.sha256
+          # Probe the exact helper that broke R11 (not a synthetic fixture or second build).
+          audio="$(dirname "$app")/CallAudioService"
+          [[ -x "$audio" && -s rust/app/build/libloom_bridge.a ]]
+          sha256sum "$audio" rust/app/build/libloom_bridge.a > proof/bridge/raw-audio-and-archive.sha256
+          readelf -dW "$audio" >proof/bridge/raw-audio-dynamic.txt
+          readelf --dyn-syms -W "$audio" >"$RUNNER_TEMP/r12-raw-audio-symbols.txt"
+          grep -F 'Shared library: [libcall_media.so]' proof/bridge/raw-audio-dynamic.txt
+          if grep -Fq 'Shared library: [libloom_gpui.so]' proof/bridge/raw-audio-dynamic.txt || grep -Eq '[[:space:]]UND[[:space:]]+(loom_bridge_|telegram_)' "$RUNNER_TEMP/r12-raw-audio-symbols.txt"; then
+            echo 'HOLD: standalone helper still depends on the window or an unresolved bridge symbol'; exit 1
+          fi
+          echo 'Official source build exited 0. CallAudioService is executable: direct DT_NEEDED for libcall_media.so, no direct DT_NEEDED for libloom_gpui.so, and no undefined loom_bridge_/telegram_ symbol in the dynamic symbol table. No call or media runtime test.' | tee proof/bridge/raw-helper-result.txt
+          printf 'TG_APP=%s\nPACKAGE_CPU_SET=%s\nPACKAGE_JOBS=%s\n' "$app" "$package_cpu_set" "$package_jobs" >> "$GITHUB_ENV"
+          printf 'Packaging affinity after successful build=%s jobs=%s\n' "$package_cpu_set" "$package_jobs" | tee -a proof/build-concurrency.txt
+          df -h; free -h
+      - name: Official exact Debug package (no route or smoke before retention)
+        id: package
+        timeout-minutes: 55
+        run: |
+          set -euo pipefail
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          swift --version | grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)'
+          export CC=clang-18 CXX=clang++-18
+          available=$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')
+          (( available >= 8*1024*1024 )) || { echo 'HOLD: insufficient scratch disk for safe official packaging' | tee proof/result.txt; exit 1; }
+          package="$RUNNER_TEMP/Telegram-linux-x86_64"
+          logfile="$RUNNER_TEMP/package.log"
+          # The synced official packager accepts --jobs and forwards it to build.py, Rust and helpers.
+          # Match the successful source-build attempt (one job following a verified retry).
+          [[ "$PACKAGE_JOBS" == "$JOBS" || "$PACKAGE_JOBS" == 1 ]]
+          test "$PACKAGE_JOBS" -eq "$(awk -F, '{print NF}' <<< "$PACKAGE_CPU_SET")"
+          [[ -z "${TELEGRAM_ENGINE+x}" && -f "$STAGED_ENGINE/Package.swift" ]]
+          test "$(realpath "$STAGED_ENGINE")" = "$(realpath packages/TelegramHost/.build/engine)"
+          env -u TELEGRAM_ENGINE -u LD_LIBRARY_PATH GPUI_RENDERER=cpu taskset -c "$PACKAGE_CPU_SET" timeout --kill-after=20s 48m python3 -B tools/package-app/package.py --tree packages/TelegramHost --configuration debug --jobs "$PACKAGE_JOBS" "$package" > "$logfile" 2>&1 &
+          p=$!
+          while kill -0 "$p" 2>/dev/null; do
+            sleep 30
+            tail -5 "$logfile" || true
+            df -Pk "$RUNNER_TEMP" | tail -1 | tee -a proof/package-disk.txt
+          done
+          rc=0; wait "$p" || rc=$?
+          tail -2500 "$logfile" > proof/package-tail.log
+          grep -Ei 'not ready to be given away|license|error:|archive|Nothing changed since the last build' "$logfile" | tail -200 > proof/package-summary.log || true
+          printf 'package_exit=%s\n' "$rc" > proof/package-exit.txt
+          test "$rc" -eq 0
+          if grep -Fq 'not ready to be given away:' "$logfile"; then echo 'HOLD: package distribution/license warning; validate and use local package only, never cache or upload binaries' | tee proof/package-license-HOLD.txt; fi
+          test "$(git rev-parse HEAD)" = "$APP_REF"
+          git submodule status >> proof/provenance.txt
+          git -C submodules/telegram-ios submodule status >> proof/provenance.txt
+          for path in packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr; do
+            test "$(git -C "$path" rev-parse HEAD)" = "$(git ls-tree "$APP_REF" "$path" | awk '{print $3}')"
+          done
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_PUBLIC_REF"
+          for path in third-party/mtproto-engine third-party/td/td; do
+            test "$(git -C "submodules/telegram-ios/$path" rev-parse HEAD)" = "$(git -C submodules/telegram-ios ls-tree "$IOS_PUBLIC_REF" "$path" | awk '{print $3}')"
+          done
+          git diff --ignore-submodules --exit-code HEAD -- .
+          for path in packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr submodules/telegram-ios submodules/telegram-ios/third-party/mtproto-engine submodules/telegram-ios/third-party/td/td; do
+            git -C "$path" diff --ignore-submodules --exit-code HEAD -- .
+          done
+          # Preserve final raw program digest separately from relocated/stripped packaged executable.
+          sha256sum "$TG_APP" "$(dirname "$TG_APP")/DocumentService" "$(dirname "$TG_APP")/CallPartsService" "$(dirname "$TG_APP")/loom-webkit" > proof/raw-post-package.sha256
+          if cmp -s proof/raw-binaries.sha256 proof/raw-post-package.sha256; then
+            echo 'Raw official app/helpers remained byte-identical across packaging' > proof/raw-packaging-comparison.txt
+          else
+            echo 'Official packager invoked exact-source build and raw byte digests changed; no prepack raw binary identity claim. Current packed route identity is separately verified.' > proof/raw-packaging-comparison.txt
+            diff -u proof/raw-binaries.sha256 proof/raw-post-package.sha256 >> proof/raw-packaging-comparison.txt || test "$?" -eq 1
+          fi
+          cat proof/raw-packaging-comparison.txt
+          archive="$package.tar.gz"
+          test -s "$archive" && test ! -L "$archive"
+          sha256sum "$archive" | tee proof/package.sha256
+          stat -c%s "$archive" | tee proof/package-bytes.txt
+          # Check the generated archive contains only safe regular members of the expected package directory.
+          python3 - "$archive" <<'PYARCHIVE'
+          import sys,tarfile
+          from pathlib import PurePosixPath
+          with tarfile.open(sys.argv[1]) as t:
+              seen=set()
+              for m in t.getmembers():
+                  p=PurePosixPath(m.name)
+                  assert p.parts and p.parts[0]=='Telegram-linux-x86_64',m.name
+                  assert not p.is_absolute() and '..' not in p.parts,m.name
+                  assert m.isfile() or m.isdir(),m.name
+                  assert not m.issym() and not m.islnk() and not (m.mode & 0o6000),m.name
+                  assert str(p) not in seen,m.name
+                  seen.add(str(p))
+              assert seen
+          PYARCHIVE
+          mkdir "$RUNNER_TEMP/r11-relocated"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/r11-relocated" --no-same-owner --no-same-permissions
+          pack="$RUNNER_TEMP/r11-relocated/Telegram-linux-x86_64"
+          test -z "$(find "$pack" -type l -print -quit)"
+          test -x "$pack/Telegram" && test -x "$pack/Telegram.bin" && test -x "$pack/loom-webkit" && test -x "$pack/DocumentService" && test -x "$pack/CallPartsService"
+          test -x "$pack/CallAudioService"
+          (cd "$pack" && sha256sum CallAudioService) > proof/bridge/packaged-audio.sha256
+          env -u LD_LIBRARY_PATH ldd "$pack/CallAudioService" > proof/bridge/relocated-audio-ldd.txt
+          grep -F "libcall_media.so => $pack/lib/libcall_media.so " proof/bridge/relocated-audio-ldd.txt
+          if grep -Fq 'not found' proof/bridge/relocated-audio-ldd.txt; then exit 1; fi
+          echo 'Official package contains the standalone audio helper; its packaged call_media resolves from the relocated package. No call or media runtime test.' > proof/bridge/packaged-helper-result.txt
+          (cd "$pack" && sha256sum Telegram Telegram.bin DocumentService CallPartsService loom-webkit) | tee proof/packaged-binaries.sha256
+          env -u LD_LIBRARY_PATH ldd "$pack/Telegram.bin" | tee proof/relocated-ldd.txt
+          env -u LD_LIBRARY_PATH ldd "$pack/loom-webkit" | tee proof/relocated-webkit-ldd.txt
+          if grep -q 'not found' proof/relocated*-ldd.txt; then exit 1; fi
+          for name in libswiftCore.so libloom_gpui.so libcall_engine.so; do
+            grep -F "$name => $pack/lib/$name " proof/relocated-ldd.txt
+          done
+          (cd "$pack" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > proof/packaged-file-manifest.sha256
+          printf 'TG_LAUNCHER=%s\nTG_EXE=%s\n' "$pack/Telegram" "$(realpath "$pack/Telegram.bin")" >> "$GITHUB_ENV"
+          printf 'Package built and independently extracted; tested app is packed Telegram.bin (strip and rpath change binary digest relative to raw app).\n' | tee proof/packaged-scope.txt
+          echo 'HOLD: exact local package validated, cache retention and route QA pending' > proof/result.txt
+          df -h; free -h
+      - name: Verify archive eligibility and free cache reserve for the baseline archive
+        id: cache_gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/Telegram-linux-x86_64.tar.gz"
+          test -s "$archive"
+          bytes=$(stat -c%s "$archive")
+          if (( bytes > MAX_PACKAGE_BYTES )); then echo 'HOLD: archive exceeds bounded 490MB package limit; no cache save' | tee proof/result.txt; exit 1; fi
+          if grep -Fq 'not ready to be given away:' "$RUNNER_TEMP/package.log"; then echo 'HOLD: distribution warning; no cache save' | tee proof/result.txt; exit 1; fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" > proof/cache-usage.json || { echo 'HOLD: exact free cache usage not verified; no cache save' | tee proof/result.txt; exit 1; }
+          usage=$(python3 -c 'import json; v=json.load(open("proof/cache-usage.json"))["active_caches_size_in_bytes"]; assert type(v) is int and v>=0; print(v)')
+          if (( usage + MAX_PACKAGE_BYTES > CACHE_LIMIT_BYTES )); then echo 'HOLD: insufficient conservative free headroom for one baseline archive' | tee proof/result.txt; exit 1; fi
+          archive_sha=$(sha256sum "$archive" | awk '{print $1}')
+          deps_sha=$(sha256sum proof/packages.txt | awk '{print $1}')
+          key="host-linux-debug-swift644-$APP_REF-$LOOM_REF-$IOS_PRIVATE_GITLINK-$IOS_PUBLIC_REF-$deps_sha-$archive_sha"
+          printf 'eligible=true\nkey=%s\n' "$key" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$key" | tee proof/package-cache-key.txt
+          printf 'HOLD: exact cache save not yet confirmed; no UI qualification yet\n' > proof/result.txt
+      - name: Preserve bounded exact package before mock or native UI tests
+        id: cache_save
+        if: steps.cache_gate.outputs.eligible == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/Telegram-linux-x86_64.tar.gz
+          key: ${{ steps.cache_gate.outputs.key }}
+      - name: Verify exact branch-scoped cache entry saved before QA
+        id: cache_verified
+        if: always() && steps.cache_gate.outputs.eligible == 'true' && steps.cache_save.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY: ${{ steps.cache_gate.outputs.key }}
+        run: |
+          set -euo pipefail
+          test -n "$CACHE_KEY"
+          # cache/save can report warnings without a usable entry; independently verify exact key and branch scope.
+          verified=0
+          for attempt in $(seq 1 15); do
+            if gh api -X GET "repos/$GITHUB_REPOSITORY/actions/caches" -f key="$CACHE_KEY" -f ref="$GITHUB_REF" -f per_page=100 > proof/cache-saved.json; then
+              if python3 - <<'PYVERIFYCACHE'
+          import json,os
+          found=[x for x in json.load(open('proof/cache-saved.json'))['actions_caches'] if x.get('key')==os.environ['CACHE_KEY'] and x.get('ref')==os.environ['GITHUB_REF'] and isinstance(x.get('id'),int) and x.get('size_in_bytes',0)>0]
+          assert len(found)==1,found
+          print('exact saved cache id:',found[0]['id'],'size:',found[0]['size_in_bytes'])
+          PYVERIFYCACHE
+              then verified=1; break; fi
+            fi
+            sleep 12
+          done
+          if (( verified != 1 )); then echo 'HOLD: cache save not independently verified; continue exact local package UI QA' | tee proof/result.txt; exit 1; fi
+          echo 'PASS: exact scoped cache entry exists; archive hash verified before save, future restore must reverify it' | tee proof/cache-retention.txt
+          echo 'HOLD: retained exact package, native route QA pending' > proof/result.txt
+      - name: Build standalone driver and run named mock screens first
+        id: mock_driver
+        if: always() && steps.package.outcome == 'success'
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$(realpath "$SWIFT_BIN/../lib/swift/linux"):$GITHUB_WORKSPACE/core-xprojects/calls/build/x64/lib:$GITHUB_WORKSPACE/packages/Loom/Devkit/gpui/target/release${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export LOOM_HOST_LIBRARY="$GITHUB_WORKSPACE/packages/Loom/Devkit/gpui/target/release"
+          # Preserve the mock driver's original combined-window environment, not the standalone helper environment.
+          export TELEGRAM_ENGINE="$STAGED_ENGINE"
+          export GPUI_RENDERER=cpu LOOM_PORTABLE=1
+          build="$RUNNER_TEMP/loom-driver-build"
+          state=proof/routes/driver-status.txt
+          printf '%s\n' 'HOLD: driver has not completed' > "$state"
+          df -h "$RUNNER_TEMP" | tee proof/routes/driver-disk.txt
+          available=$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')
+          if (( available < 4*1024*1024 )); then
+            printf '%s\n' 'HOLD: less than 4 GiB free disk for standalone driver; preserve real app evidence' > "$state"
+            exit 0
+          fi
+          test "$(command -v swift)" = "$SWIFT_BIN/swift"
+          args=(--package-path packages/Loom/Devkit/desktop --scratch-path "$build" --manifest-cache none
+                --product LoomDesktop --jobs "$JOBS" -Xswiftc -use-ld=lld -Xlinker -z -Xlinker nostart-stop-gc
+                -Xlinker -lfreetype -Xlinker -lfontconfig)
+          set +e
+          timeout --kill-after=10s 27m taskset -c "$CPU_SET" swift build "${args[@]}" >"$RUNNER_TEMP/driver-build.log" 2>&1 &
+          p=$!
+          while kill -0 "$p" 2>/dev/null; do
+            sleep 30
+            tail -3 "$RUNNER_TEMP/driver-build.log" || true
+            df -h "$RUNNER_TEMP"
+          done
+          wait "$p"
+          rc=$?
+          set -e
+          tail -600 "$RUNNER_TEMP/driver-build.log" > proof/routes/driver-build-tail.log
+          if test "$rc" -ne 0; then
+            printf 'HOLD: standalone driver build exit %s; preserve real app evidence\n' "$rc" > "$state"
+            exit 0
+          fi
+          desktop="$build/debug/LoomDesktop"
+          if ! test -x "$desktop"; then
+            printf '%s\n' 'HOLD: exact standalone driver executable missing' > "$state"
+            exit 0
+          fi
+          export LOOM_DESKTOP="$(realpath "$desktop")"
+          sha256sum "$LOOM_DESKTOP" > proof/routes/driver-executable.sha256
+          failed=0
+          for screen in contacts.list peer.info.page; do
+            set +e
+            timeout --kill-after=5s 45s dbus-run-session -- xvfb-run -a tools/loom/loom drive "$screen" >"proof/routes/driver-$screen.txt" 2>&1
+            rc=$?
+            set -e
+            printf '\nExit: %s. Mock-driver output only, not full-app or native input proof.\n' "$rc" >>"proof/routes/driver-$screen.txt"
+            if test "$rc" -ne 0; then failed=1; fi
+          done
+          if test "$failed" -eq 0; then
+            printf '%s\n' 'PASS: both mock screens loaded by official named driver before actual app runs' > "$state"
+          else
+            printf '%s\n' 'HOLD: at least one named mock screen driver run failed; preserve real app evidence' > "$state"
+          fi
+      - name: Native exact locally validated package sample and named AT-SPI routes
+        id: core_routes
+        if: always() && steps.package.outcome == 'success'
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          proof="$GITHUB_WORKSPACE/proof/routes"
+          mkdir -p "$proof"
+          test -x "$TG_LAUNCHER" && test -x "$TG_EXE"
+          # Recheck the archive and extracted binary digest immediately before exercising the app, even if cache save failed.
+          sha256sum -c "$GITHUB_WORKSPACE/proof/package.sha256"
+          (cd "$(dirname "$TG_LAUNCHER")" && sha256sum -c "$GITHUB_WORKSPACE/proof/packaged-binaries.sha256") | tee "$proof/packaged-binaries-recheck.txt"
+          (cd "$(dirname "$TG_LAUNCHER")" && sha256sum -c --quiet "$GITHUB_WORKSPACE/proof/packaged-file-manifest.sha256")
+          echo 'PASS: full packaged-file SHA manifest matched before native routes' > "$proof/packaged-pre-route-check.txt"
+          (cd / && sha256sum "$TG_LAUNCHER" "$TG_EXE") > "$proof/route-executable.sha256"
+          retained=0
+          if grep -Fq 'PASS: exact scoped cache entry exists;' "$GITHUB_WORKSPACE/proof/cache-retention.txt" 2>/dev/null; then retained=1; fi
+          printf 'retention_verified=%s\n' "$retained" > "$proof/retention-status.txt"
+          printf '%s\n' 'HOLD: independent real-app profile and Contacts/Bob routes not yet verified' > "$proof/result.txt"
+          cat > "$RUNNER_TEMP/r11-route.py" <<'PYROUTE'
+          import gi, json, os, subprocess as sp, sys, time
+          from pathlib import Path
+          from PIL import Image
+          gi.require_version('Atspi','2.0')
+          from gi.repository import Atspi, Gio, GLib
+          raw,proof,launcher,exe=map(lambda s:Path(s).resolve(),sys.argv[1:5]); route=sys.argv[5]; assert route in ('profile','contacts','permissions'); raw.mkdir(exist_ok=True); proof.mkdir(exist_ok=True)
+          assert not any(raw.iterdir()), 'raw dir must be empty'
+          for n in ('root','sample','home','home/config','home/data','home/cache','home/runtime'): (raw/n).mkdir()
+          (raw/'home/runtime').chmod(0o700)
+          env=os.environ.copy()
+          for k in ('WAYLAND_DISPLAY','LD_LIBRARY_PATH','LOOM_GPUI_DAMAGE','TG_OFFLINE_SEED_ONLINE','TGDEV_PROFILE','TGDEV_INFO','TG_ISOLATED_PROFILE'): env.pop(k,None)
+          env.update(HOME=str(raw/'home'),XDG_CONFIG_HOME=str(raw/'home/config'),XDG_DATA_HOME=str(raw/'home/data'),XDG_CACHE_HOME=str(raw/'home/cache'),XDG_RUNTIME_DIR=str(raw/'home/runtime'),LANG='C.UTF-8',LC_ALL='C.UTF-8',GPUI_RENDERER='cpu',TG_OFFLINE_SEED_MESSAGES='1',XDG_SESSION_TYPE='x11')
+          class Hold(Exception): pass
+          def req(ok,msg):
+              if not ok: raise Hold(msg)
+          def out(*args): return sp.check_output(list(map(str,args)),text=True,timeout=10).strip()
+          def call(*args): sp.run(list(map(str,args)),check=True,timeout=15)
+          def wait(fn,label,seconds=25):
+              until=time.monotonic()+seconds
+              last=None
+              while time.monotonic()<until:
+                  try:
+                      last=fn()
+                      if last: return last
+                  except GLib.Error as e: last=str(e)
+                  time.sleep(.25)
+              raise Hold(f'{label}: timeout; last={last!r}')
+          def bus_on():
+              bus=Gio.bus_get_sync(Gio.BusType.SESSION)
+              for key,value in [('ScreenReaderEnabled',False),('IsEnabled',True)]:
+                  bus.call_sync('org.a11y.Bus','/org/a11y/bus','org.freedesktop.DBus.Properties','Set',GLib.Variant('(ssv)',('org.a11y.Status',key,GLib.Variant('b',value))),None,0,5000,None)
+              Atspi.init(); (proof/'atspi-setup.txt').write_text('Fresh private session: IsEnabled=true, ScreenReaderEnabled=false, Atspi.init()\n')
+          def norm(s): return ' '.join((s or '').split()).casefold()
+          def names(n):
+              try:
+                  a=n.get_action_iface(); return [a.get_action_name(i) for i in range(a.get_n_actions())] if a else []
+              except (AttributeError,GLib.Error): return []
+          def details(n,path):
+              c=n.get_component_iface(); r=c.get_extents(Atspi.CoordType.WINDOW) if c else None
+              frame=[r.x,r.y,r.width,r.height] if r else None
+              st=n.get_state_set(); showing=st.contains(Atspi.StateType.SHOWING); visible=st.contains(Atspi.StateType.VISIBLE)
+              try: attrs=dict(n.get_attributes() or {})
+              except (TypeError,GLib.Error): attrs={}
+              role=n.get_role_name(); node_text=''
+              if role in {'text','label','static','static text','heading'}:
+                  try:
+                      iface=n.get_text_iface(); node_text=iface.get_text(0,-1) if iface else ''
+                  except (AttributeError,GLib.Error): pass
+              return dict(path=path,role=role,name=n.get_name() or '',text=node_text or '',frame=frame,showing=showing,visible=visible,enabled=st.contains(Atspi.StateType.ENABLED),selected=st.contains(Atspi.StateType.SELECTED),checked=st.contains(Atspi.StateType.CHECKED),actions=names(n),attrs=attrs)
+          def onscreen(row):
+              f=row['frame']; return row['showing'] and row['visible'] and f and f[2]>0 and f[3]>0 and f[0]<1200 and f[1]<800 and f[0]+f[2]>0 and f[1]+f[3]>0
+          app=wm=wid=None; stage='bootstrap'; status={}
+          def own():
+              req(app and app.poll() is None,'Telegram exited')
+              req(Path(f'/proc/{app.pid}/exe').resolve()==exe,'wrong process executable')
+              if wid:
+                  req(out('xdotool','getwindowpid',wid)==str(app.pid),'wrong window PID')
+                  req(out('xdotool','getactivewindow')==wid,'window not active')
+          def snapshot():
+              own(); desk=Atspi.get_desktop(0); roots=[]; pids=[]
+              if not desk: return []
+              for i in range(desk.get_child_count()):
+                  a=desk.get_child_at_index(i)
+                  if a:
+                      pid=a.get_process_id(); pids.append(pid)
+                      if pid==app.pid: roots.append(a)
+              (proof/'atspi-pids.json').write_text(json.dumps({'expected':app.pid,'observed':pids}))
+              if len(roots)!=1: return []
+              root=roots[0]; root.clear_cache(); rows=[]
+              def walk(n,path,depth):
+                  req(depth<80 and len(rows)<5000,'accessibility tree exceeded safety bound')
+                  rows.append((n,details(n,path)))
+                  for i in range(n.get_child_count()):
+                      child=n.get_child_at_index(i)
+                      if child: walk(child,path+[i],depth+1)
+              walk(root,[],0); return rows
+
+          def choose(rows,pred):
+              hits=[(n,r) for n,r in rows if onscreen(r) and pred(r)]
+              return hits[0] if len(hits)==1 else None
+          def wait_for(pred,label,seconds=25):
+              def f():
+                  rows=snapshot(); data=json.dumps([r for _,r in rows],indent=2); (proof/'last-tree.json').write_text(data)
+                  if rows: (proof/'last-nonempty-tree.json').write_text(data)
+                  return pred(rows)
+              return wait(f,label,seconds)
+          def capture(name,crop=None,expected=(),predicate=None):
+              own(); before=snapshot() if predicate else None
+              if before is not None:
+                  (proof/f'{name}-before-tree.json').write_text(json.dumps([r for _,r in before],indent=2))
+                  req(predicate(before),f'{name}: expected route state absent before captured frame')
+              call('import','-window',wid,proof/f'{name}.png')
+              rows=snapshot(); (proof/f'{name}-tree.json').write_text(json.dumps([r for _,r in rows],indent=2))
+              if predicate: req(predicate(rows),f'{name}: expected route state absent after captured frame')
+              with Image.open(proof/f'{name}.png') as im:
+                  req(im.size==(1200,800),'native screenshot geometry mismatch')
+                  if crop: im.crop(crop).convert('RGB').resize(((crop[2]-crop[0])*2,(crop[3]-crop[1])*2)).save(proof/f'{name}-ocr.png')
+              if crop:
+                  results={str(mode):out('tesseract',proof/f'{name}-ocr.png','stdout','--psm',str(mode)) for mode in (6,11)}
+                  (proof/f'{name}-ocr.txt').write_text(json.dumps(results,indent=2))
+                  req(any(all(norm(w) in norm(ocr) for w in expected) for ocr in results.values()),f'{name}: independent native OCR did not verify {expected}')
+          # Standalone helper intended to be inserted beside the existing AT-SPI capture functions.
+          # Crop is derived from the verified native header pill's measured frame; no input is dispatched here.
+          def measure_header_title(image_path, frame, expected, crop_path):
+              from PIL import Image, ImageOps
+              import subprocess as sp
+              x, y, w, h = map(int, frame)
+              box = (x+h, y+2, x+w-4, y+h//2+2)
+              with Image.open(image_path) as source:
+                  if source.size != (1200, 800) or not (0 <= box[0] < box[2] <= 1200 and 0 <= box[1] < box[3] <= 800):
+                      raise ValueError(f'Native screenshot or measured text crop invalid: {source.size}, {box}')
+                  tile = source.convert('RGB').crop(box)
+                  tile = tile.resize((tile.width*4, tile.height*4), Image.Resampling.LANCZOS)
+                  ImageOps.expand(tile, border=12, fill='white').save(crop_path)
+              def normalized(text):
+                  return ' '.join(text.split()).casefold()
+              results = {}
+              for psm in (11, 7):
+                  results[str(psm)] = sp.check_output(['tesseract', str(crop_path), 'stdout', '--psm', str(psm)], stderr=sp.DEVNULL, text=True, timeout=6).strip()
+              return {'header_frame': list(frame), 'title_crop': list(box), 'expected': expected, 'ocr': results,
+                      'matches': any(normalized(t) == normalized(expected) for t in results.values())}
+
+          # Uses existing route globals: proof, wid, own(), snapshot(), choose(), header(), call(), req().
+          def capture_header(name, label, forbidden=None):
+              import json, time
+              def get_header(rows):
+                  if forbidden and any(onscreen(r) and header(r, forbidden) for _, r in rows):
+                      return None
+                  return choose(rows, lambda r: header(r, label))
+              def stable_identity(row):
+                  return tuple(row['path']), row['role'], row['name'], tuple(row['frame']), tuple(row['actions'])
+              for attempt in range(1, 4):
+                  own()
+                  before = get_header(snapshot())
+                  if before is None:
+                      time.sleep(.35); continue
+                  prefix = proof/f'{name}-header-attempt-{attempt}'
+                  # One native screenshot, bracketed by two independent live accessibility observations.
+                  png = prefix.with_suffix('.png')
+                  call('import', '-window', wid, png)
+                  rows = snapshot(); after = get_header(rows)
+                  tree = prefix.with_name(prefix.name+'-tree.json')
+                  tree.write_text(json.dumps([r for _,r in rows], indent=2))
+                  crop = prefix.with_name(prefix.name+'-ocr.png')
+                  diagnostic = prefix.with_name(prefix.name+'-ocr.txt')
+                  if after is None or stable_identity(before[1]) != stable_identity(after[1]):
+                      diagnostic.write_text('HOLD: native header changed around image capture\n')
+                      time.sleep(.35); continue
+                  result = measure_header_title(png, after[1]['frame'], label, crop)
+                  diagnostic.write_text(json.dumps(result, indent=2))
+                  own()
+                  if result['matches']:
+                      for source, suffix in ((png,'.png'), (tree,'-tree.json'), (crop,'-ocr.png'), (diagnostic,'-ocr.txt')):
+                          (proof/f'{name}{suffix}').write_bytes(source.read_bytes())
+                      return
+                  time.sleep(.35)
+              req(False, f'{name}: independent measured-header OCR failed or live header unstable in three attempts')
+
+
+          def primary(row):
+              hits=[i for i,a in enumerate(row['actions']) if norm(a) in {'click','press','activate','select','default'}]
+              return hits[0] if row['enabled'] and len(hits)==1 else None
+          def press(match,label):
+              n,r=match; i=primary(r); req(i is not None,f'{label} has no unique enabled primary action: {r}'); own()
+              status[label]={'target':r,'index':i,'action':r['actions'][i],'accepted':None}
+              (proof/'actions.json').write_text(json.dumps(status,indent=2))
+              accepted=bool(n.get_action_iface().do_action(i)); status[label]['accepted']=accepted
+              (proof/'actions.json').write_text(json.dumps(status,indent=2))
+              req(accepted,f'{label} action refused')
+          def header(row,label):
+              x,y,w,h=row['frame']; return row['role']=='push button' and norm(row['name']) in {norm(label),norm(label+', connecting to proxy')} and 300<=x and 0<=y<=30 and 120<=w<=900 and 32<=h<=65 and x+w<=1200 and primary(row) is not None
+
+          def left_named(row,label):
+              n=norm(row['name']); want=norm(label); x,y,w,h=row['frame']; return 0<=x<300 and 0<=y<730 and x+w<=320 and (n==want or n.startswith(want+',') or n.startswith(want+' '))
+          def contact_target(rows):
+              matches=[(n,r) for n,r in rows if onscreen(r) and left_named(r,'Bob Marley')]
+              hit={}
+              for _,leaf in matches:
+                  for n,r in rows:
+                      if not onscreen(r) or primary(r) is None: continue
+                      x,y,w,h=r['frame']; p=r['path']; q=leaf['path']
+                      if q[:len(p)]!=p or not (0<=x<300 and x+w<=320 and 40<=h<=62 and 200<=w<=320): continue
+                      if any(onscreen(a) and left_named(a,'Alice Cooper') and a['path'][:len(p)]==p for _,a in rows): continue
+                      hit[tuple(p)]=(n,r)
+              return next(iter(hit.values())) if len(hit)==1 else None
+          try:
+              bus_on()
+              with (proof/'app.log').open('w') as log:
+                  wm=sp.Popen(['openbox','--sm-disable'],stdout=log,stderr=sp.STDOUT,env=env); time.sleep(1)
+                  first_screen='peer.permissions' if route=='permissions' else 'chat.screen'
+                  app=sp.Popen([str(launcher),'--root',str(raw/'root'),'--sample',str(raw/'sample'),'--open',first_screen,'--peer','4302737396','--day','--size','1200x800'],stdout=log,stderr=sp.STDOUT,env=env)
+                  def ready():
+                      req(app.poll() is None,'app exited before seed')
+                      if 'OfflineAccountSeed: switched to the offline account' not in (proof/'app.log').read_text(errors='replace'): return None
+                      z=sp.run(['xdotool','search','--all','--onlyvisible','--pid',str(app.pid),'--name','^Telegram'],capture_output=True,text=True,timeout=3)
+                      ids=[x for x in z.stdout.split() if x.isdigit()]; return ids[0] if len(ids)==1 else None
+                  wid=wait(ready,'seed/unique native window',75); call('xdotool','windowactivate','--sync',wid); own()
+                  geo=dict(v.split('=',1) for v in out('xdotool','getwindowgeometry','--shell',wid).splitlines() if '=' in v)
+                  req((geo.get('WIDTH'),geo.get('HEIGHT'))==('1200','800'),'unexpected native geometry')
+                  (proof/'window.txt').write_text(f'PID={app.pid} WID={wid}\nEXE={exe}\n'+str(geo))
+                  if route=='permissions':
+                      # The official offline seed's Lab Group is a private basic group with empty
+                      # defaultBannedRights, so the complete media permission count is 10/10.
+                      # peer.permissions.loom PermissionRow emits reveal for the Send Media ROW's
+                      # default click; the row's custom Toggle action and nested switches WRITE.
+                      # Never invoke a switch, the Toggle action, or coordinates.
+                      stage='permissions-read'
+                      def right_named(r,label):
+                          return onscreen(r) and r['frame'][0]>=300 and (
+                              norm(r['name'])==norm(label) or norm(r.get('text',''))==norm(label))
+                      def media_row(rows):
+                          return choose(rows,lambda r:r['role']=='push button' and r['enabled']
+                                        and norm(r['name'])=='send media 10/10'
+                                        and r['frame'][0]>=300 and r['frame'][2]>=200
+                                        and 32<=r['frame'][3]<=80 and r['frame'][0]+r['frame'][2]<=1200)
+                      def permissions(rows,expanded=False):
+                          media=media_row(rows)
+                          send_messages=any(right_named(r,'Send Messages') for _,r in rows)
+                          photos=any(right_named(r,'Send Photos') for _,r in rows)
+                          videos=any(right_named(r,'Send Videos') for _,r in rows)
+                          # Do not infer the screen is ready merely from its top-level title.
+                          return media if media and send_messages and photos==expanded and videos==expanded else None
+                      def reveal_safely(rows,expanded,label):
+                          match=permissions(rows,expanded)
+                          req(match is not None,f'{label}: wrong permission state')
+                          n,r=match
+                          # Demand exactly these distinct actions. If the bridge exposes the
+                          # defaults differently, stop with read-only evidence rather than guess.
+                          action_names=[norm(a) for a in r['actions']]
+                          req(len(action_names)==2 and set(action_names)=={'click','toggle'},
+                              f'{label}: no unambiguous default Click vs explicit Toggle: {r}')
+                          i=action_names.index('click')
+                          req(primary(r)==i,f'{label}: no unique Click action')
+                          own()
+                          status[label]={'target':r,'index':i,'action':r['actions'][i],
+                                         'scope':'default row click only, reveal state; never toggle/switch','accepted':None}
+                          (proof/'actions.json').write_text(json.dumps(status,indent=2))
+                          accepted=bool(n.get_action_iface().do_action(i))
+                          status[label]['accepted']=accepted
+                          (proof/'actions.json').write_text(json.dumps(status,indent=2))
+                          req(accepted,f'{label}: default Click refused')
+                      wait_for(lambda rows:permissions(rows,False),'ready default permission rows; Send Media 10/10')
+                      capture('01-permissions-read',(300,0,1200,650),('Send Messages','Send Media'),
+                              predicate=lambda rows:permissions(rows,False))
+                      (proof/'read-only-status.txt').write_text('PASS: offline Lab Group default permission titles and Send Media 10/10 verified; no action dispatched yet.\n')
+                      stage='permissions-reveal'
+                      reveal_safely(snapshot(),False,'reveal-only')
+                      wait_for(lambda rows:permissions(rows,True),'Send Photos and Send Videos revealed, permission count unchanged')
+                      capture('02-permissions-revealed',(300,0,1200,650),('Send Media','Send Photos','Send Videos'),
+                              predicate=lambda rows:permissions(rows,True))
+                      stage='permissions-collapse'
+                      reveal_safely(snapshot(),True,'collapse-only')
+                      wait_for(lambda rows:permissions(rows,False),'media child rows hidden, permission count unchanged')
+                      capture('03-permissions-collapsed',(300,0,1200,650),('Send Messages','Send Media'),
+                              predicate=lambda rows:permissions(rows,False))
+                  else:
+                      stage='group'; gp=lambda rows:choose(rows,lambda r:header(r,'Lab Group'))
+                      def profile(rows):
+                          ident=choose(rows,lambda r:'lab group' in {norm(r['name']),norm(r.get('text',''))} and r['role'] in {'text','label','static','static text','heading'} and r['frame'][0]>=300 and r['frame'][1]>=55)
+                          markers=[r for _,r in rows if onscreen(r) and norm(r['name']) in {'photo of lab group','profile photo','members'} and r['role']=='push button' and r['frame'][0]>=300]
+                          members=choose(rows,lambda r:r['role']=='radio button' and norm(r['name'])=='members' and (r['selected'] or r['checked']) and r['frame'][0]>=300)
+                          def member_row(name):
+                              return choose(rows,lambda r:r['role']=='push button' and (norm(r['name'])==norm(name) or norm(r['name']).startswith(norm(name)+',')) and r['frame'][0]>=300 and r['frame'][2]>=200 and 40<=r['frame'][3]<=80)
+                          alice,bob=member_row('Alice Cooper'),member_row('Bob Marley')
+                          return (ident,markers,members,alice,bob) if all((ident,markers,members,alice,bob)) else None
+                      wait_for(gp,'exact Lab Group header'); capture_header('01-group','Lab Group')
+                      if route=='profile':
+                          req(not profile(snapshot()),'profile unexpectedly present before group-header action')
+                          stage='profile'; press(wait_for(gp,'fresh Lab Group header'),'group-header')
+                          wait_for(profile,'Lab Group profile identity, photo marker, selected Members and both sample member rows'); capture('02-profile',(300,0,1200,650),('Lab Group','3 members','Everybody who works in the lab','Members','Alice Cooper','Bob Marley'),predicate=profile)
+                      else:
+                          stage='contacts'
+                          def radio(rows): return choose(rows,lambda r:r['role']=='radio button' and norm(r['name'])=='contacts' and primary(r) is not None and not (r['selected'] or r['checked']))
+                          tab=wait_for(radio,'unselected Contacts radio button'); press(tab,'contacts-tab')
+                          def contacts(rows):
+                              selected=choose(rows,lambda r:r['role']=='radio button' and norm(r['name'])=='contacts' and (r['selected'] or r['checked']))
+                              chats=choose(rows,lambda r:r['role']=='radio button' and norm(r['name'])=='chats')
+                              return selected and chats and not (chats[1]['selected'] or chats[1]['checked']) and all(any(onscreen(r) and left_named(r,name) for _,r in rows) for name in ('Alice Cooper','Bob Marley'))
+                          wait_for(contacts,'Contacts selected + Alice and Bob sidebar rows'); capture('03-contacts',(0,0,300,730),('Contacts','Alice Cooper','Bob Marley'),predicate=contacts)
+                          stage='bob'; bob=wait_for(lambda rows:contact_target(rows) if contacts(rows) else None,'unique Bob row/owner action in selected Contacts'); press(bob,'bob-contact-row')
+                          wait_for(lambda rows:choose(rows,lambda r:header(r,'Bob Marley')) if not any(onscreen(r) and header(r,'Lab Group') for _,r in rows) else None,'Bob chat header with group no longer active'); capture_header('04-bob-chat','Bob Marley',forbidden='Lab Group')
+                  if route=='contacts':
+                      stage='idle-observation'; own()
+                      def ticks():
+                          f=Path(f'/proc/{app.pid}/stat').read_text().rsplit(')',1)[1].split()
+                          return int(f[11])+int(f[12]),time.monotonic()
+                      t0,wall0=ticks(); time.sleep(60); own(); t1,wall1=ticks()
+                      (proof/'visible-idle.json').write_text(json.dumps({'seconds':wall1-wall0,'one_core_pct':(t1-t0)/os.sysconf('SC_CLK_TCK')/(wall1-wall0)*100,'scope':'visible idle app process only; independent runner, offline sample, not performance parity'},indent=2))
+                  stage='quit'; own(); call('xdotool','key','--clearmodifiers','ctrl+q'); app.wait(timeout=20); req(app.returncode==0,'unclean app exit')
+                  (proof/'result.txt').write_text(f'QUALIFIED exact packaged sample native AT-SPI {route} route; human screenshot review required. No live server/member-write or physical-device proof.\n')
+          except Exception as e:
+              (proof/'result.txt').write_text(f'HOLD stage={stage}: {type(e).__name__}: {e}\n'); print('HOLD',stage,e,flush=True)
+              if wid and app and app.poll() is None:
+                  try: capture('hold-'+stage)
+                  except Exception as capture_error: print('HOLD snapshot failed',capture_error,flush=True)
+              raise
+          finally:
+              for p in (app,wm):
+                  if p and p.poll() is None:
+                      p.terminate()
+                      try:p.wait(timeout=5)
+                      except sp.TimeoutExpired:p.kill();p.wait(timeout=5)
+          PYROUTE
+          /usr/bin/python3 -m py_compile "$RUNNER_TEMP/r11-route.py"
+          sha256sum "$RUNNER_TEMP/r11-route.py" > "$proof/driver-script.sha256"
+          combined=0
+          for mode in profile contacts; do
+            raw="$RUNNER_TEMP/r11-raw-$mode"
+            home="$RUNNER_TEMP/r11-home-$mode"
+            evidence="$proof/$mode"
+            mkdir -m700 "$home" "$home/runtime" "$evidence"
+            printf '%s\n' "HOLD: $mode route incomplete" > "$evidence/result.txt"
+            set +e
+            # Only the offline sample in a new disposable profile; no real user data, no production auth.
+            (cd "$RUNNER_TEMP" && env -i PATH=/usr/bin:/bin HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_CACHE_HOME="$home/cache" XDG_RUNTIME_DIR="$home/runtime" LANG=C.UTF-8 LC_ALL=C.UTF-8 XDG_SESSION_TYPE=x11 GPUI_RENDERER=cpu TG_OFFLINE_SEED_MESSAGES=1 \
+              timeout --kill-after=10s 330s dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' /usr/bin/python3 "$RUNNER_TEMP/r11-route.py" "$raw" "$evidence" "$TG_LAUNCHER" "$TG_EXE" "$mode") 2>&1 | tee "$evidence/route.log"
+            statuses=("${PIPESTATUS[@]}")
+            set -e
+            printf 'route_exit=%s tee_exit=%s\n' "${statuses[0]}" "${statuses[1]}" > "$evidence/exit-codes.txt"
+            if [ "${statuses[0]}" != 0 ] || [ "${statuses[1]}" != 0 ] || ! grep -Fxq "QUALIFIED exact packaged sample native AT-SPI $mode route; human screenshot review required. No live server/member-write or physical-device proof." "$evidence/result.txt"; then combined=1; fi
+          done
+          if ! sha256sum -c "$GITHUB_WORKSPACE/proof/package.sha256" || ! (cd "$(dirname "$TG_LAUNCHER")" && sha256sum -c --quiet "$GITHUB_WORKSPACE/proof/packaged-file-manifest.sha256"); then
+            echo 'HOLD: archive or full packaged-file digest changed during native routes' | tee "$proof/packaged-post-route-check.txt"; combined=1
+          else
+            echo 'PASS: archive and all packaged-file SHA digests matched after native routes' > "$proof/packaged-post-route-check.txt"
+          fi
+          find "$proof" -type f \( -name '*.png' -o -name '*.json' \) -print0 | sort -z | xargs -0 -r sha256sum > "$proof/frame-sha256.txt"
+          if ! grep -Fxq 'PASS: both mock screens loaded by official named driver before actual app runs' "$proof/driver-status.txt"; then combined=1; fi
+          if (( combined != 0 )); then echo 'HOLD: exact local package validated, one or more mock/native route gates not qualified; preserve separate route and retention evidence' | tee "$proof/result.txt" | tee "$GITHUB_WORKSPACE/proof/result.txt"; exit 1; fi
+          echo 'QUALIFIED: exact locally validated Debug package, two mock screens first, native same-process named profile/member-list and Contacts-to-Bob routes, direct screenshot/OCR and semantic results. Human evidence comparison before/after still required; no physical device, real server/member-write or parity claim.' | tee "$proof/result.txt"
+          if (( retained != 1 )); then echo 'HOLD: both real-app routes qualified, but exact package cache retention not independently confirmed; see separate route result' | tee "$GITHUB_WORKSPACE/proof/result.txt"; exit 1; fi
+          echo 'QUALIFIED: exact package retained and both real-app routes qualified; baseline evidence only; independent future candidate run and human comparison mandatory. No candidate/PR qualification.' | tee "$GITHUB_WORKSPACE/proof/result.txt"
+
+      - name: Optional native offline permissions read and reveal (never changes rights)
+        if: always() && steps.package.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          proof="$GITHUB_WORKSPACE/proof/routes"
+          evidence="$proof/permissions"
+          mkdir -p "$evidence"
+          printf '%s\n' 'HOLD: optional permissions route has not completed; core routes keep their independent results' > "$proof/permissions-status.txt"
+          printf '%s\n' 'HOLD: no optional permissions route evidence yet' > "$evidence/result.txt"
+          # Do not allow this optional route to substitute for or alter the preceding core route gates.
+          if [ ! -x "$TG_LAUNCHER" ] || [ ! -x "$TG_EXE" ] || [ ! -f "$RUNNER_TEMP/r11-route.py" ] || [ ! -f "$proof/driver-script.sha256" ]; then
+            echo 'HOLD: exact package or previously hashed driver unavailable; no input attempted' | tee "$proof/permissions-status.txt"
+            exit 0
+          fi
+          check_package() {
+            sha256sum -c "$GITHUB_WORKSPACE/proof/package.sha256" &&
+              sha256sum -c "$proof/driver-script.sha256" &&
+              (cd "$(dirname "$TG_LAUNCHER")" && sha256sum -c --quiet "$GITHUB_WORKSPACE/proof/packaged-file-manifest.sha256")
+          }
+          if ! check_package > "$evidence/packaged-pre-route-check.txt" 2>&1; then
+            echo 'HOLD: optional route preflight digest failed; no input attempted' | tee "$proof/permissions-status.txt"
+            exit 0
+          fi
+          raw="$RUNNER_TEMP/r11-raw-permissions"
+          home="$RUNNER_TEMP/r11-home-permissions"
+          mkdir -m700 "$home" "$home/runtime"
+          # Only the offline sample with a fresh disposable profile; explicit --sample, no real data or authentication.
+          set +e
+          (cd "$RUNNER_TEMP" && env -i PATH=/usr/bin:/bin HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_CACHE_HOME="$home/cache" XDG_RUNTIME_DIR="$home/runtime" LANG=C.UTF-8 LC_ALL=C.UTF-8 XDG_SESSION_TYPE=x11 GPUI_RENDERER=cpu TG_OFFLINE_SEED_MESSAGES=1 \
+            timeout --kill-after=10s 330s dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' /usr/bin/python3 "$RUNNER_TEMP/r11-route.py" "$raw" "$evidence" "$TG_LAUNCHER" "$TG_EXE" permissions) 2>&1 | tee "$evidence/route.log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf 'route_exit=%s tee_exit=%s\n' "${statuses[0]}" "${statuses[1]}" > "$evidence/exit-codes.txt"
+          find "$evidence" -type f \( -name '*.png' -o -name '*.json' \) -print0 | sort -z | xargs -0 -r sha256sum > "$evidence/frame-sha256.txt"
+          if ! check_package > "$evidence/packaged-post-route-check.txt" 2>&1; then
+            echo 'HOLD: optional route postflight digest failed; prior core route evidence has its own postflight checks' | tee "$proof/permissions-status.txt"
+          elif [ "${statuses[0]}" != 0 ] || [ "${statuses[1]}" != 0 ] || ! grep -Fxq 'QUALIFIED exact packaged sample native AT-SPI permissions route; human screenshot review required. No live server/member-write or physical-device proof.' "$evidence/result.txt"; then
+            echo 'HOLD: optional permissions route incomplete or the row Click/Toggle distinction is ambiguous; preserve separate read-only evidence when available' | tee "$proof/permissions-status.txt"
+          else
+            echo 'QUALIFIED: separate offline permissions read, explicit default-row Click reveal/collapse, 10/10 count unchanged; human before/after review required; no rights write or live-server proof.' | tee "$proof/permissions-status.txt"
+          fi
+
+      - name: Upload bounded proof only (package remains branch-scoped cache)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: backend-3885-r12-before-${{ env.APP_REF }}
+          path: proof/
+          if-no-files-found: warn
+          retention-days: 3
