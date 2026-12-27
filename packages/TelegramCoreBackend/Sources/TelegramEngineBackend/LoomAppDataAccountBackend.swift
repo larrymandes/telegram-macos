@@ -23,27 +23,6 @@ public protocol LoomAppDataAccountProviding: AnyObject {
     var storiesBlockedPeersContext: BlockedPeersContext { get }
 }
 
-public protocol LoomMemberRequests {
-    func addMember(peerId: PeerId, memberId: PeerId) -> Signal<Void, NoError>
-    func addMembers(peerId: PeerId, memberIds: [PeerId]) -> Signal<[PeerId], AddChannelMemberError>
-    func addMembersAllowPartial(peerId: PeerId, memberIds: [PeerId]) -> Signal<[(PeerId, AddChannelMemberError)], NoError>
-    func transferOwnership(peerId: PeerId, memberId: PeerId, password: String) -> Signal<Void, ChatOwnershipTransferError>
-    func updateMemberBannedRights(peerId: PeerId, memberId: PeerId, bannedRights: TelegramChatBannedRights?) -> Signal<Void, NoError>
-    func updateMemberAdminRights(peerId: PeerId, memberId: PeerId, adminRights: TelegramChatAdminRights?, rank: String?, guardBotId: PeerId?) -> Signal<PeerId, UpdateChannelAdminRightsError>
-    func updateChatRank(peerId: PeerId, memberId: PeerId, rank: String?, participant: RenderedChannelParticipant) -> Signal<Void, UpdateChatRankError>
-    func recentOnline(peerId: PeerId) -> Signal<Int32, NoError>
-    func recentOnlineSmallCounts(peerId: PeerId) -> Signal<(total: Int32, recent: Int32), NoError>
-}
-public protocol LoomBackendContext: AnyObject {
-    associatedtype Members: LoomMemberRequests
-    var peerChannelMemberCategoriesContextsManager: Members { get }
-    var isPremium: Bool { get }; var isFrozen: Bool { get }; var premiumIsBlocked: Bool { get }
-    var timeDifference: TimeInterval { get }; var meUrlPrefix: String { get }; var recentlyUserPeerIds: Signal<[PeerId], NoError> { get }
-    var starsContext: StarsContext { get }; var tonContext: StarsContext { get }; var starsSubscriptionsContext: StarsSubscriptionsContext { get }
-    var giftAuctionsManager: GiftAuctionsManager { get }; var blockedPeersContext: BlockedPeersContext { get }
-    func coversMedia(of message: Message) -> Bool
-    func updateGlobalPeer()
-}
 public protocol LoomPageBackend: AnyObject {
     func observe(_ read: LoomReadRequest, _ call: LoomCall, _ backend: LoomAppDataAccountBackend, _ emit: @escaping (LoomAppDataUpdate) -> Void) -> (() -> Void)?
     func perform(_ action: LoomActionRequest, _ call: LoomCall, _ backend: LoomAppDataAccountBackend) -> Bool
@@ -149,7 +128,7 @@ public struct LoomAppDataAccountHooks {
     public var presentAvatarVideo: (LoomAppDataAvatarVideo, LoomCall) -> Void = { _, _ in }
     public var openStarTransaction: (PeerId, EnginePeer?, StarsContext.State.Transaction, String, Bool, LoomCall) -> Void = { Self.unset("openStarTransaction", $5) }
     public var analytics: (LoomCall) -> () -> AnyObject? = { _ in { nil } }
-    public weak var context: (any LoomBackendContext)?
+    public weak var context: (any AccountContextProtocol)?
     public var features: (any LoomBackendFeatures)?
     public var walletProtection: Signal<(enabled: Bool, biometricsEnabled: Bool)?, NoError> = .single(nil)
     public var linkEntities: (String, [MessageTextEntity]) -> Value = { _, _ in .list([]) }
