@@ -1,0 +1,184 @@
+# LOCAL ACTIVATION CANDIDATE. Read-only evidence replay; not a new test execution.
+# Never modify the source workflow, its completed job, or the stored red/HOLD result.
+name: R16 immutable XCTest evidence replay (no build)
+on:
+  push:
+    branches: [dot-qa-backend-3885-r2]
+    paths: ['.github/workflows/dot-qa-backend-3885-r16-xctest-replay.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    if: ${{ github.repository == 'larrymandes/telegram-macos' && github.ref == 'refs/heads/dot-qa-backend-3885-r2' && github.event_name == 'push' }}
+    name: Reconcile archived selected tests (does not supersede original failure)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      ACTIVATION: 'R16_REVIEWED_READONLY_EVIDENCE_REPLAY'
+    steps:
+      - name: Require authorized activation; verify immutable producer and retrieve exact evidence
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$ACTIVATION" = R16_REVIEWED_READONLY_EVIDENCE_REPLAY
+          d="$RUNNER_TEMP/r16-evidence-replay"
+          mkdir -- "$d"
+          cd -- "$d"
+          slug='repos/larrymandes/telegram-macos'
+          run=52252743222
+          qa=d3340b72955aad797945bffc0376d43ab7aec0e6
+          wf=.github/workflows/dot-qa-backend-3885-r16-tests.yml
+          gh api "$slug/actions/runs/$run" > run.json
+          gh api "$slug/actions/runs/$run/attempts/1/jobs?per_page=100" > jobs.json
+          gh api "$slug/actions/runs/$run/artifacts?per_page=100" > artifacts.json
+          python3 -I -B - <<'PYMETA'
+          import json
+          from pathlib import Path
+          def check(ok, err):
+              if not ok: raise ValueError(err)
+          def load(name): return json.loads(Path(name).read_text())
+          repo='larrymandes/telegram-macos'
+          path='.github/workflows/dot-qa-backend-3885-r16-tests.yml'
+          branch='dot-qa-backend-3885-r2'
+          qa='d3340b72955aad797945bffc0376d43ab7aec0e6'
+          r=load('run.json')
+          check((r['id'],r['run_attempt'],r['event'],r['status'],r['conclusion'],r['head_sha'],r['head_branch'],r['path'])==(52252743222,1,'push','completed','failure',qa,branch,path),'wrong producer run')
+          check(all((r[k]['id'],r[k]['full_name'])==(1507483899,repo) for k in ('repository','head_repository')),'wrong repository')
+          j,=load('jobs.json')['jobs']
+          check((j['id'],j['name'],j['run_id'],j['run_attempt'],j['head_sha'],j['status'],j['conclusion'])==(161587592425,'One candidate, four real Linux XCTest roots, one shared native preparation',r['id'],1,qa,'completed','failure'),'wrong job')
+          steps=j['steps']
+          check([x['number'] for x in steps]==list(range(1,20))+[38,39],'unexpected job step list')
+          check(all(x['status']=='completed' and x['conclusion']==('failure' if x['number'] in (16,18) else 'success') for x in steps),'unexpected job step outcomes')
+          check([x['name'] for x in steps[15:19]]==['Run exact selected candidate XCTest cases','Verify unchanged candidate sources and dependency pins','Finalize honest status for upload outside the workload deadline','Upload candidate evidence'],'unexpected producer boundaries')
+          a,=load('artifacts.json')['artifacts']
+          check((a['id'],a['name'],a['expired'],a['size_in_bytes'],a['digest'])==(18037436439,'backend-3885-r16-candidate-xctest-cc80cab3c3eeeb448943916581bfe9ec36bec8e1',False,622166,'sha256:331fb9266493d0643609305595534f599dcdbd9b77cfdfc8bfb8066784229c03'),'wrong artifact or digest')
+          aw=a['workflow_run']
+          check((aw['id'],aw['head_sha'],aw['head_branch'],aw['repository_id'],aw['head_repository_id'])==(r['id'],qa,branch,1507483899,1507483899),'artifact/run mismatch')
+          PYMETA
+          gh api -X GET "$slug/contents/$wf" -f ref="$qa" --jq .content | base64 --decode > producer.yml
+          gh api "$slug/actions/artifacts/18037436439/zip" > prior.zip
+      - name: Independently re-parse all case lifecycles and every selected-suite summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd -- "$RUNNER_TEMP/r16-evidence-replay"
+          python3 -I -B - producer.yml prior.zip <<'PYREPLAY' | tee review.json
+          """Read-only offline R16 replay. Also embedded verbatim in the inert workflow."""
+          import hashlib, json, re, stat, sys, zipfile
+          from collections import Counter
+          from pathlib import Path, PurePosixPath
+
+          BASE = '9bafa70d63b689ed4ae57251f7f3b1cab49d32ea'
+          APP = 'cc80cab3c3eeeb448943916581bfe9ec36bec8e1'
+          LOOM = 'af3bd481c37cbe598feece9143d63f98a56c7a41'
+          IOS_PRIV = '32c67f0439d687ab81fb288ec40ca7df5f9d5e8b'
+          IOS_PUB = 'e78e9afbfced7288386b98c9bb0c8cb730c71efc'
+          SHA = '331fb9266493d0643609305595534f599dcdbd9b77cfdfc8bfb8066784229c03'
+          EXPECTED = {
+              'backend': ([3,21], ('TelegramEngineBackendTests', 'TelegramScreenBackendTests')),
+              'appwiring': ([8], ('AppWiringTests',)),
+              'moderation': ([14,4], ('PeerModerationUITests', 'ModerationRulesTests')),
+              'api': ([0,1], ('TextDetectionTests', 'LoomTelegramAPITests')),
+          }
+          MARKER = 'Exact roster passed: no missing, extra, duplicate, skipped or failed tests'
+          def require(ok, message):
+              if not ok: raise ValueError(message)
+
+          def parse_log(log, roster, expected_summaries):
+              active = None
+              stack, summaries = [], []
+              begins, ends = Counter(), Counter()
+              pending = None
+              for raw in log.splitlines():
+                  line = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', raw).strip()
+                  if pending is not None:
+                      m = re.fullmatch(r'Executed (\d+) tests?, with 0 failures \(0 unexpected\) in [0-9.]+ \([0-9.]+\) seconds?', line)
+                      require(m and int(m[1]) == pending[1], ('unclean/mismatched suite summary',pending,line))
+                      if pending[0]=='Selected tests': summaries.append(pending[1])
+                      pending=None
+                      continue
+                  if line.startswith("Test Suite "):
+                      m = re.fullmatch(r"Test Suite '([^']+)' (started|passed) at .+", line)
+                      require(m and active is None, ('unclean suite',line,active))
+                      name, state = m.groups()
+                      if state == 'started':
+                          require((not stack and name=='Selected tests') or (len(stack)==1 and stack[0][0]=='Selected tests' and name != 'Selected tests'), ('bad nested suite',line))
+                          stack.append([name,0])
+                      else:
+                          require(stack and stack[-1][0]==name, ('mismatched suite',line))
+                          pending=stack.pop()
+                  elif line.startswith("Test Case "):
+                      m = re.fullmatch(r"Test Case '((?:\w+\.)+)(test\w+)' (started at .+|passed \([0-9.]+ seconds?\))", line)
+                      require(m and len(stack)==2, ('failed, skipped, unrecognized, or unenclosed case',line))
+                      klass=m[1].removesuffix('.').split('.')[-1]
+                      case=klass+'/'+m[2]
+                      require(klass==stack[-1][0] and case in roster, ('unexpected case',case))
+                      if m[3].startswith('started'):
+                          require(active is None, ('overlap',case,active))
+                          begins[case]+=1; active=case
+                      else:
+                          require(active==case, ('unexpected completion',case,active))
+                          ends[case]+=1; active=None
+                          for group in stack: group[1]+=1
+                  elif re.match(r'^Executed \d+ tests?, with ', line):
+                      raise ValueError(('orphan suite summary',line))
+              require(pending is None and not stack and active is None, 'incomplete serial result')
+              require(begins==ends==Counter(roster) and summaries==expected_summaries, ('missing, duplicate, or unexpected results',summaries,begins,ends))
+              return summaries
+
+          def review(wf, archive):
+              require(hashlib.sha256(wf).hexdigest()=='6ff88fa84d3a56c88bcb0cdd18c2748303f7cdb5d67ad6f9bd3a0369b0cdaa5c','wrong producer workflow bytes')
+              require(hashlib.sha1(b'blob '+str(len(wf)).encode()+b'\0'+wf).hexdigest()=='c23f02cf74d1188c230b57592707c669143de836','wrong producer workflow blob')
+              require(archive.stat().st_size==622166 and hashlib.sha256(archive.read_bytes()).hexdigest()==SHA,'wrong archive')
+              with zipfile.ZipFile(archive) as z:
+                  infos=z.infolist(); names=set(z.namelist())
+                  require(len(infos)==len(names)==134 and sum(x.file_size for x in infos)==7443133, 'wrong archive inventory')
+                  require(all(not i.is_dir() and i.create_system==3 and stat.S_ISREG(i.external_attr>>16) and i.orig_filename==i.filename and not PurePosixPath(i.filename).is_absolute() and not re.search(r'[\\:\x00\r\n]',i.filename) and all(q and not q.startswith('.') for q in i.filename.split('/')) for i in infos), 'non-regular / unsafe member')
+                  require(z.testzip() is None, 'CRC mismatch')
+                  def txt(name): return z.read(name).decode()
+                  def obj(name): return json.loads(txt(name))
+                  def lines(name): return txt(name).splitlines()
+                  require(txt('result.txt').strip()=='HOLD: standalone candidate qualification incomplete (prior status: failure); partial logs are diagnostic only.', 'original failure absent')
+                  require({'selected-tests-result.txt','evidence-overflow.txt'}.isdisjoint(names) and not txt('r16-budget-hold.txt'), 'unexpected aggregate / incomplete evidence')
+                  require(lines('provenance.txt')[:5]==['Base: '+BASE,'App candidate: '+APP,'Pinned private iOS gitlink: '+IOS_PRIV,'Loom: '+LOOM,'Public iOS substitute: '+IOS_PUB], 'source pins')
+                  require(lines('verified-pair.txt')[:2]==['baseline='+BASE,'candidate='+APP] and lines('unchanged.txt')==['Exact tracked app sources and selected gitlinks unchanged'],'source recheck')
+                  b=obj('r16-before-attestation.json')
+                  require((b['run'],b['job'],b['app'],b['artifact_id'],b['artifact_sha256'],b['package_sha256'])==(52232466417,161523182599,BASE,18031063258,'75c0d05bfc2487a655c7ad9284460037f4ef5d45bdde8d1ef465c4508f1db990','40be2861579fd0b4af56c2b8a9b56d98e276e31a262e8ea6221d568fff82f4c1'),'baseline linkage')
+                  require(lines('lints/strict-exit.txt')==['lint-swift-size_exit=0 tee_exit=0','lint-deps_exit=0 tee_exit=0'] and lines('swift-version.txt')==['Swift version 6.4.4 (swift-6.4.4-RELEASE)','Target: x86_64-unknown-linux-gnu'],'lint/compiler')
+                  require(re.search(r'^step=xctest-and-elf finish=\d+ exit=1$',txt('r16-budget-log.txt'),re.M) and re.search(r'^step=unchanged finish=\d+ exit=0$',txt('r16-budget-log.txt'),re.M),'historical outcomes')
+                  catalog=wf.decode().split('case "$SUITE" in\n')[-1].split('esac')[0]
+                  allcases=set(); suite_results={}
+                  for suite,(groups,targets) in EXPECTED.items():
+                      body=catalog.split(suite+')\n',1)[1].split(';;',1)[0]
+                      roster=re.findall(r"'(\w+/test\w+)'",body)
+                      require(roster==lines(suite+'/expected-tests.txt') and txt(suite+'/test-filter.txt').strip()=='|'.join(roster),'filter/roster differs from pinned workflow')
+                      require(len(roster)==len(set(roster))==sum(groups) and not (allcases & set(roster)), 'duplicate or miscounted static tests')
+                      require(lines(suite+'/test-exit.txt')==['Swift test exit=0; log exit=0'] and lines(suite+'/elf-exit.txt')==['ELF verifier exit=0; log exit=0'] and lines('graph/'+suite+'/exit.txt')==['swiftpm_exit=0'],'swift/tee/ELF/graph gate')
+                      prefix=suite+'/elf-evidence/'
+                      inv=obj(prefix+'inventory.json')
+                      require(inv['status']=='verified-products-only' and inv['suite']==suite and inv['format']==1 and inv['errors']==[], 'ELF verifier report')
+                      products=inv['products']
+                      expected={t+suf for t in targets for suf in ('-test-runner','.so')}
+                      if suite!='api': expected.add('loom-screens')
+                      require(len(products)==len(expected) and {p['name'] for p in products}==expected, 'wrong test products')
+                      for p in products:
+                          name=p['name']
+                          role='test-library' if name.endswith('.so') else ('plugin-tool' if name=='loom-screens' else 'test-runner')
+                          require(p['role']==role and p['status']=='verified' and p['machine_id']==62 and p['elf_type']==3 and re.fullmatch(r'[0-9a-f]{64}',p['sha256']), 'invalid preserved ELF record')
+                          require('ELF64' in txt(prefix+name+'.readelf') and 'not found' not in txt(prefix+name+'.ldd') and txt(prefix+name+'.ldd').strip(), 'missing static dependency proof')
+                      summary=parse_log(txt(suite+'/test.log'),roster,groups)
+                      old=lines(suite+'/roster-check.txt')
+                      require((old[-1]==MARKER) if suite!='api' else (old[-2:]==['starts expected 1 actual 1 missing [] unexpected or duplicate []','passes expected 1 actual 1 missing [] unexpected or duplicate []'] and MARKER not in old),'unexpected old reporter output')
+                      allcases.update(roster);suite_results[suite]=summary
+                  require(len(allcases)==51,'overall roster')
+                  return dict(original_run=52252743222,original_job=161587592425,original_status='failure/HOLD (not changed)',artifact_id=18037436439,artifact_sha256=SHA,source_candidate=APP,baseline=BASE,loom=LOOM,private_ios_gitlink=IOS_PRIV,public_ios_substitute=IOS_PUB,distinct_selected_tests=51,verified_selected_summaries=suite_results,scope='Read-only independent replay of preserved serial XCTest logs and ELF verifier reports. No tests rerun, no binaries re-inspected, no full-app, live-server, platform or performance qualification.')
+          if __name__=='__main__': print(json.dumps(review(Path(sys.argv[1]).read_bytes(),Path(sys.argv[2])),indent=2))
+          PYREPLAY
+          {
+            printf '### Read-only R16 evidence replay (not a test rerun)\n\n'
+            printf 'Original producer: run 52252743222, job 161587592425, **failure/HOLD unchanged**.\n\n'
+            printf '```json\n'; cat review.json; printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
