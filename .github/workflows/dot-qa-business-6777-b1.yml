@@ -1,0 +1,242 @@
+# Baseline-only qualification on the newly repinned official app.
+# Public iOS mirror is the documented substitute, NOT the inaccessible private gitlink.
+# No R3 source, prior caches/retries, live account, product writes, or PR.
+name: BusinessUI 6777 stock Linux baseline B1
+'on':
+  push:
+    branches:
+      - dot-qa-business-6777-b1
+    paths:
+      - .github/workflows/dot-qa-business-6777-b1.yml
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dot-qa-business-6777-b1
+  cancel-in-progress: false
+jobs:
+  baseline:
+    if: ${{ github.repository == 'larrymandes/telegram-macos' && github.ref == 'refs/heads/dot-qa-business-6777-b1' && github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      APP_REF: 472fbe569567878090a68ab39ce76c07cbce4b0f
+      LOOM_REF: 16b2ff550e243cc19cda0b6e1e1b769b3b352ffc
+      IOS_PRIVATE_GITLINK: 15e220fd7dcc1fe8b358e0f2857dbd1ad13aa159
+      IOS_PUBLIC_REF: ab2c2ee06f717e6dbec69c5429e68085cc60f389
+      JOBS: '2'
+      CARGO_BUILD_JOBS: '2'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      MAX_PACKAGE_BYTES: '490000000'
+      CACHE_LIMIT_BYTES: '9000000000'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.APP_REF }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify source and free-capacity preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          test "$GITHUB_REPOSITORY" = larrymandes/telegram-macos
+          test "$GITHUB_REF" = refs/heads/dot-qa-business-6777-b1
+          test "$GITHUB_EVENT_NAME" = push
+          test "$(git rev-parse HEAD)" = "$APP_REF"
+          test "$(git rev-parse HEAD^{tree})" = b180333e2d3d34f85759836687e915f5f48c443f
+          git merge-base --is-ancestor "$APP_REF" refs/remotes/origin/loom
+          test "$(git ls-tree HEAD packages/Loom | awk '{print $3}')" = "$LOOM_REF"
+          test "$(git ls-tree HEAD submodules/telegram-ios | awk '{print $3}')" = "$IOS_PRIVATE_GITLINK"
+          test "$(git hash-object tools/engine/stage.py)" = 6f0f773bf3fcea5d003ba26e36d0b1b2541451ef
+          test "$(git hash-object packages/TelegramHost/build.py)" = 53de856a40647b517a2d759391c99e6cd0a29617
+          [[ -z "${TELEGRAM_ENGINE+x}" && -z "${TELEGRAM_RUST_STANDALONE+x}" && -z "${LOOM_PORTABLE+x}" ]]
+          printf 'HOLD: baseline not built or visually reviewed.\n' > proof/result.txt
+          gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" > proof/cache-preflight.json
+          usage=$(python3 -c 'import json; x=json.load(open("proof/cache-preflight.json"))["active_caches_size_in_bytes"]; assert type(x) is int and x>=0; print(x)')
+          (( usage + MAX_PACKAGE_BYTES <= CACHE_LIMIT_BYTES ))
+          cpu_set=$(python3 -c 'import os; s=sorted(os.sched_getaffinity(0)); assert len(s)>=2; print(",".join(map(str,s[:2])))')
+          printf 'CPU_SET=%s\n' "$cpu_set" >> "$GITHUB_ENV"
+          printf 'STAGED_ENGINE=%s\n' "$GITHUB_WORKSPACE/packages/TelegramHost/.build/engine" >> "$GITHUB_ENV"
+          printf 'Reserved max archive %s of limit %s (current %s); two CPUs %s\n' "$MAX_PACKAGE_BYTES" "$CACHE_LIMIT_BYTES" "$usage" "$cpu_set" | tee proof/budget.txt
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Verify Swift and install documented native prerequisites
+        run: |
+          set -euo pipefail
+          bin="$HOME/swift-6.4.4-RELEASE-ubuntu24.04/usr/bin"
+          test -x "$bin/swift"; test -x "$bin/swiftc"
+          export PATH="$bin:$PATH"; hash -r
+          swift --version | tee proof/swift-version.txt
+          grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)' proof/swift-version.txt
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ca-certificates curl git python3 python3-pil python3-gi gir1.2-atspi-2.0 at-spi2-core clang-18 lld-18 lld llvm-18 cmake ninja-build meson nasm gperf make perl patch pkg-config gcc g++ libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwebkit2gtk-4.1-dev bubblewrap xdg-dbus-proxy binutils libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev xvfb xauth openbox imagemagick xdotool x11-utils mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji tesseract-ocr tesseract-ocr-eng dbus-x11 iproute2
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install 1.96.1 --profile minimal
+          rustup default 1.100.0
+          pkg-config --exists 'webkit2gtk-4.1 >= 2.40' gtk+-3.0 javascriptcoregtk-4.1 libsoup-3.0
+          dpkg-query -W -f='${Package} ${Version}\n' | sort > proof/packages.txt
+          rustup toolchain list; df -h; free -h
+      - name: Fetch and verify exact public source dependencies (no private access)
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_REF"
+          git config --global url."https://github.com/".insteadOf 'git@github.com:'
+          paths=(packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr)
+          git submodule update --init --jobs "$JOBS" -- "${paths[@]}"
+          for path in "${paths[@]}"; do
+            test "$(git -C "$path" rev-parse HEAD)" = "$(git ls-tree "$APP_REF" "$path" | awk '{print $3}')"
+          done
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_REF"
+          git clone --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios merge-base --is-ancestor "$IOS_PUBLIC_REF" refs/remotes/origin/loom-macos-pin
+          git -C submodules/telegram-ios checkout --detach "$IOS_PUBLIC_REF"
+          ipaths=(third-party/mtproto-engine third-party/td/td)
+          git -C submodules/telegram-ios submodule update --init -- "${ipaths[@]}"
+          for path in "${ipaths[@]}"; do
+            test "$(git -C "submodules/telegram-ios/$path" rev-parse HEAD)" = "$(git -C submodules/telegram-ios ls-tree "$IOS_PUBLIC_REF" "$path" | awk '{print $3}')"
+          done
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_PUBLIC_REF"
+          test -d submodules/telegram-ios/submodules/MTProtoRustEngine/Sources/MTProtoRustEngineMapping
+          { echo "Official app: $APP_REF"; echo "Official Loom: $LOOM_REF"; echo "Private iOS not used: $IOS_PRIVATE_GITLINK"; echo "Documented public iOS substitute: $IOS_PUBLIC_REF"; git rev-parse HEAD^{tree}; git submodule status; git -C submodules/telegram-ios submodule status; swift --version; cargo --version; uname -a; cat /etc/os-release; } > proof/provenance.txt
+          cat proof/provenance.txt
+          sha256sum tools/engine/stage.py tools/engine/files.py tools/engine/Package.swift tools/engine/Patches/engine.patch packages/TelegramHost/build.py packages/TelegramHost/Package.swift packages/TelegramHost/package.json tools/package-app/package.py > proof/source-input.sha256
+      - name: Stage current official engine
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          taskset -c "$CPU_SET" timeout --kill-after=10s 32m python3 -B tools/engine/stage.py --jobs "$JOBS" "$STAGED_ENGINE" 2>&1 | tee "$RUNNER_TEMP/engine.log"
+          test -f "$STAGED_ENGINE/Package.swift"
+          df -PB1 "$GITHUB_WORKSPACE" "$RUNNER_TEMP" | tee proof/disk-before-native.txt
+          free_bytes=$(df -PB1 "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}')
+          test "$free_bytes" -ge 15000000000
+      - name: Resolve prebuild SwiftPM dependency graph (conditional native helpers not yet present)
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          TELEGRAM_ENGINE="$STAGED_ENGINE" LOOM_HOST_LIBRARY="$GITHUB_WORKSPACE/packages/Loom/Devkit/gpui/target/release" CLIENT_CALLS_LIBRARY="$GITHUB_WORKSPACE/core-xprojects/calls/build/x64/lib" VOICE_OPUS_LIBRARY="$GITHUB_WORKSPACE/core-xprojects/calls/build/x64" taskset -c "$CPU_SET" timeout --kill-after=10s 15m swift package --package-path packages/TelegramHost --scratch-path "$RUNNER_TEMP/stock-graph" --manifest-cache none show-dependencies --format dot --output-path "$RUNNER_TEMP/stock-graph.dot" 2>&1 | tee "$RUNNER_TEMP/graph.log"
+          test -s "$RUNNER_TEMP/stock-graph.dot"
+          test "$(stat -c %s "$RUNNER_TEMP/stock-graph.dot")" -le 1000000
+          cp "$RUNNER_TEMP/stock-graph.dot" proof/stock-graph.dot
+          sha256sum proof/stock-graph.dot > proof/graph.sha256
+          printf 'Prebuild graph only: conditional helper dependencies may appear after native builds.\n' > proof/graph-scope.txt
+      - name: Build full stock app and helpers (no bypass or retry)
+        timeout-minutes: 200
+        run: |
+          set -euo pipefail
+          taskset -c "$CPU_SET" timeout --kill-after=20s 195m python3 -B packages/TelegramHost/build.py --engine "$STAGED_ENGINE" --configuration debug --jobs "$JOBS" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          test -x packages/TelegramHost/.build/debug/Telegram
+          sha256sum packages/TelegramHost/.build/debug/Telegram > proof/native-binary.sha256
+          printf 'HOLD: stock Linux app built with public iOS substitute; no native route proof.\n' > proof/result.txt
+      - name: Create the official stock Debug package
+        timeout-minutes: 70
+        run: |
+          set -euo pipefail
+          df -PB1 "$GITHUB_WORKSPACE" "$RUNNER_TEMP" | tee proof/disk-before-package.txt
+          free_bytes=$(df -PB1 "$RUNNER_TEMP" | awk 'NR==2 {print $4}')
+          test "$free_bytes" -ge 3000000000
+          taskset -c "$CPU_SET" timeout --kill-after=20s 67m python3 -B tools/package-app/package.py --tree packages/TelegramHost --configuration debug --jobs "$JOBS" "$RUNNER_TEMP/Telegram-linux-x86_64" 2>&1 | tee "$RUNNER_TEMP/package.log"
+          arc="$RUNNER_TEMP/Telegram-linux-x86_64.tar.gz"
+          test -f "$arc" && test ! -L "$arc"
+          size=$(stat -c %s "$arc")
+          test "$size" -gt 0 && test "$size" -le "$MAX_PACKAGE_BYTES"
+          sha256sum "$arc" | tee proof/package.sha256
+          printf '%s\n' "$size" > proof/package-bytes.txt
+          # Never publish user profiles, accounts, databases or synthetic fixture roots.
+          tar -tzf "$arc" > proof/package-inventory.txt
+          test -x "$RUNNER_TEMP/Telegram-linux-x86_64/Telegram"
+          test "$(git rev-parse HEAD)" = "$APP_REF"
+          sha256sum -c proof/source-input.sha256
+          printf 'HOLD: official stock package built; no native route proof.\n' > proof/result.txt
+      - name: Recheck aggregate free cache headroom before save
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" > proof/cache-before-save.json
+          usage=$(python3 -c 'import json; x=json.load(open("proof/cache-before-save.json"))["active_caches_size_in_bytes"]; assert type(x) is int and x>=0; print(x)')
+          (( usage + MAX_PACKAGE_BYTES <= CACHE_LIMIT_BYTES ))
+      - name: Preserve bounded stock package, never restore old cache
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/Telegram-linux-x86_64.tar.gz
+          key: business-6777-b1-stock-472fbe569567878090a68ab39ce76c07cbce4b0f-ab2c2ee06f717e6dbec69c5429e68085cc60f389
+      - name: Actual native greeting route smoke, isolated offline sample
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          umask 077
+          raw=$(mktemp -d "$RUNNER_TEMP/business-smoke.XXXXXXXX")
+          for p in home root sample home/config home/data home/cache home/runtime; do mkdir -m700 "$raw/$p"; done
+          launcher="$RUNNER_TEMP/Telegram-linux-x86_64/Telegram"
+          proof="$GITHUB_WORKSPACE/proof"
+          cat > "$raw/route.sh" <<'ROUTE'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          raw=$1; proof=$2; launcher=$3
+          openbox > "$raw/wm.log" 2>&1 & wm=$!
+          "$launcher" --root "$raw/root" --sample "$raw/sample" --open business.message --day --size 1200x800 > "$raw/app.log" 2>&1 & pid=$!
+          cleanup() { kill "$pid" "$wm" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; wait "$wm" 2>/dev/null || true; }
+          trap cleanup EXIT
+          wid=''
+          for i in $(seq 1 60); do
+            kill -0 "$pid"
+            wid=$(xdotool search --all --onlyvisible --pid "$pid" --name '^Telegram' 2>/dev/null | head -n1 || true)
+            if [[ -n "$wid" ]]; then break; fi
+            sleep 1
+          done
+          test -n "$wid"
+          xdotool windowactivate --sync "$wid"
+          sleep 12
+          kill -0 "$pid"
+          xdotool getwindowgeometry "$wid" > "$proof/greeting-window.txt"
+          import -window "$wid" "$proof/greeting-native.png"
+          identify "$proof/greeting-native.png" > "$proof/greeting-image.txt"
+          tesseract "$proof/greeting-native.png" "$proof/greeting-ocr" --psm 6 2>/dev/null
+          grep -Ei 'Greeting[[:space:]]+Message' "$proof/greeting-ocr.txt"
+          grep -Ei 'Greet customers|Send Greeting Message' "$proof/greeting-ocr.txt"
+          grep -F 'OfflineAccountSeed' "$raw/app.log" | sed -n '1,8p' > "$proof/offline-seed.txt"
+          xdotool key --clearmodifiers ctrl+q
+          for i in $(seq 1 30); do if ! kill -0 "$pid" 2>/dev/null; then break; fi; sleep 1; done
+          if kill -0 "$pid" 2>/dev/null; then exit 1; fi
+          wait "$pid"
+          ROUTE
+          # Separate fresh network namespace, loopback only; drop root before app/display.
+          sudo unshare --net -- bash -c 'set -e; ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1; exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2/home" XDG_CONFIG_HOME="$2/home/config" XDG_DATA_HOME="$2/home/data" XDG_CACHE_HOME="$2/home/cache" XDG_RUNTIME_DIR="$2/home/runtime" LANG=C.UTF-8 LC_ALL=C.UTF-8 XDG_SESSION_TYPE=x11 GPUI_RENDERER=cpu dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24 -nolisten tcp" bash "$2/route.sh" "$2" "$3" "$4"' bash "$(id -un)" "$raw" "$proof" "$launcher"
+          printf 'HOLD: stock package and native greeting smoke captured; independent screenshot review, away route, real fixture and candidate tests still required.\n' > proof/result.txt
+      - name: Preserve bounded diagnostics only
+        id: proof_bound
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          for log in engine graph build package; do
+            file="$RUNNER_TEMP/$log.log"
+            if [[ -f "$file" && ! -L "$file" ]]; then tail -c 2000000 "$file" > "proof/$log-tail.log"; fi
+          done
+          test -f proof/result.txt || printf 'HOLD: preflight not complete.\n' > proof/result.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          import stat
+          p=Path('proof')
+          files=list(p.rglob('*'))
+          assert len(files)<100 and all(stat.S_ISREG(x.lstat().st_mode) or stat.S_ISDIR(x.lstat().st_mode) for x in files)
+          assert sum(x.stat().st_size for x in files if x.is_file())<20_000_000
+          PY
+          echo 'eligible=true' >> "$GITHUB_OUTPUT"
+      - name: Upload stock proof (never a profile or package)
+        if: always() && steps.proof_bound.outputs.eligible == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: business-6777-b1-stock-proof
+          path: proof
+          if-no-files-found: error
+          retention-days: 3
