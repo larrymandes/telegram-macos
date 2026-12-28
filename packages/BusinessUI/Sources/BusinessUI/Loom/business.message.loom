@@ -8,6 +8,7 @@ meta navigationTitleState = "barTitle"
 meta host = "BusinessUI.BusinessPage"
 requires account
 
+import account
 import app
 import business
 import nameMark from "telegram:peerStatus"
@@ -21,6 +22,9 @@ import "./business.shared.loom"
 state kind = "greetings"
 state barTitle = ""
 state data = nil from business.message(kind)
+state replies = nil from business.quickReplies()
+state me = ["pending": true] from account.me()
+state currentMessage = nil
 state locale = nil from app.locale()
 state draft = nil
 state recipientUpdate = nil from business.recipients(activeIds(draft))
@@ -37,7 +41,15 @@ func away() = kind == "away"
 func dateLabel(timestamp) = timestamp == nil ? "" : dates.mediumDate(timestamp, floor(app.now()), locale == nil ? nil : locale.dates)
 func messageKey() = away() ? "Business.AwayMessage" : "Business.GreetingMessage"
 func activeIds(settings) = (settings.recipientMode == "selected" ? settings.include : settings.exclude) ?? []
-func shortcut() = deletedShortcut != nil && data.shortcut.id == deletedShortcut ? nil : data.shortcut
+func selectedShortcut() {
+    let savedId = data.saved?.shortcutId
+    let name = away() ? "away" : "hello"
+    let exact = savedId == nil ? nil : first(replies, r => r.id == savedId)
+    let item = exact ?? first(replies, r => r.shortcut == name || r.shortcut == "_" + name)
+    return item == nil ? nil : ["id": item.id, "preview": item.preview, "count": item.total,
+        "avatar": me?.avatar ?? data.ownAvatar, "title": me == nil ? "" : me.title == "" ? " " : me.title]
+}
+func shortcut() = deletedShortcut != nil && currentMessage.shortcut.id == deletedShortcut ? nil : currentMessage.shortcut
 func saveDraft() = !draft.enabled ? nil : [
     "shortcutId": shortcut().id,
     "exclude": draft.recipientMode == "all",
@@ -65,7 +77,7 @@ func normalizeSaved(raw) {
         "period": raw?.period ?? 7
     ]
 }
-func savedState() = normalizeSaved(data?.saved)
+func savedState() = normalizeSaved(currentMessage?.saved)
 func scheduleChanged(saved) = away() ? draft.schedule != saved.schedule || draft.offline != saved.offline ||
     (draft.schedule == "custom" && (draft.start != saved.start || draft.end != saved.end))
     : draft.period != saved.period
@@ -82,9 +94,15 @@ func needsSave() {
 
 on appear() { barTitle = kind == "away" ? "Business.AwayMessage.Title" : "Business.GreetingMessage.Title" }
 on change(name) {
-    if name == "data" {
-        if draft == nil && data != nil { draft = savedState() }
-        changed = needsSave()
+    if name == "data" || name == "replies" || name == "me" {
+        if data?.kind == kind && replies != nil && me?.pending != true {
+            let nextMessage = ["saved": data.saved, "shortcut": selectedShortcut()]
+            if draft == nil || nextMessage != currentMessage {
+                currentMessage = nextMessage
+                if draft == nil { draft = savedState() }
+                changed = needsSave()
+            }
+        }
     } else if name == "recipientUpdate" {
         recipients = recipientUpdate
         recipientUpdate = nil

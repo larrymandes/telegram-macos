@@ -4,8 +4,15 @@
     "business.message": {
       "value": {
         "saved": null,
-        "shortcut": null
+        "ownAvatar": "peer:1",
+        "kind": "greetings"
       }
+    },
+    "business.quickReplies": {
+      "value": []
+    },
+    "account.me": {
+      "value": null
     },
     "business.recipients": {
       "value": []
@@ -39,7 +46,7 @@
         "business.message": {
           "value": {
             "saved": {
-              "shortcutId": "hello",
+              "shortcutId": 30,
               "exclude": true,
               "ids": [
                 "1",
@@ -48,16 +55,28 @@
               ],
               "period": 14
             },
-            "shortcut": {
-              "id": "hello",
-              "avatar": "",
-              "title": "Greeting message",
+            "ownAvatar": "peer:1",
+            "kind": "greetings"
+          }
+        },
+        "business.quickReplies": {
+          "value": [
+            {
+              "id": 30,
+              "shortcut": "hello",
               "preview": {
                 "text": "Hello! Thanks for writing to us.",
                 "marks": []
               },
-              "count": 2
+              "total": 2
             }
+          ]
+        },
+        "account.me": {
+          "value": {
+            "id": "1",
+            "title": "Greeting message",
+            "avatar": ""
           }
         },
         "business.recipients": {
@@ -122,7 +141,8 @@
               "ids": [],
               "period": 28
             },
-            "shortcut": null
+            "ownAvatar": "peer:1",
+            "kind": "greetings"
           }
         }
       }
@@ -143,7 +163,7 @@
         "business.message": {
           "value": {
             "saved": {
-              "shortcutId": "away",
+              "shortcutId": 21,
               "exclude": false,
               "ids": [
                 "1"
@@ -153,16 +173,28 @@
               "end": 1800604800,
               "offline": false
             },
-            "shortcut": {
-              "id": "away",
-              "avatar": "",
-              "title": "Away message",
+            "ownAvatar": "peer:1",
+            "kind": "away"
+          }
+        },
+        "business.quickReplies": {
+          "value": [
+            {
+              "id": 21,
+              "shortcut": "away",
               "preview": {
                 "text": "We are closed.",
                 "marks": []
               },
-              "count": 1
+              "total": 1
             }
+          ]
+        },
+        "account.me": {
+          "value": {
+            "id": "1",
+            "title": "Away message",
+            "avatar": ""
           }
         },
         "business.recipients": {
@@ -191,7 +223,8 @@
               "schedule": "outside",
               "offline": true
             },
-            "shortcut": null
+            "ownAvatar": "peer:1",
+            "kind": "away"
           }
         }
       }
@@ -218,7 +251,8 @@
               ],
               "period": 21
             },
-            "shortcut": null
+            "ownAvatar": "peer:1",
+            "kind": "greetings"
           }
         },
         "business.recipients": {
@@ -386,6 +420,12 @@
           }
         ]
       }
-    }
+    },
+    "sourceOrderdrm": {"libraries":{"business.message":{"byArgument":{"greetings":{"publish":[{"value":{"kind":"greetings","saved":{"shortcutId":7,"period":14},"ownAvatar":"peer:1"},"delayMs":100}]}}},"business.quickReplies":{"byArgument":{"":{"publish":[{"value":[{"id":7,"shortcut":"hello","total":2,"preview":{"text":"QA","marks":[]}}],"delayMs":200}]}}},"account.me":{"byArgument":{"":{"publish":[{"value":null,"delayMs":300}]}}}}},
+    "sourceOrderdmr": {"libraries":{"business.message":{"byArgument":{"greetings":{"publish":[{"value":{"kind":"greetings","saved":{"shortcutId":7,"period":14},"ownAvatar":"peer:1"},"delayMs":100}]}}},"account.me":{"byArgument":{"":{"publish":[{"value":null,"delayMs":200}]}}},"business.quickReplies":{"byArgument":{"":{"publish":[{"value":[{"id":7,"shortcut":"hello","total":2,"preview":{"text":"QA","marks":[]}}],"delayMs":300}]}}}}},
+    "sourceOrderrdm": {"libraries":{"business.quickReplies":{"byArgument":{"":{"publish":[{"value":[{"id":7,"shortcut":"hello","total":2,"preview":{"text":"QA","marks":[]}}],"delayMs":100}]}}},"business.message":{"byArgument":{"greetings":{"publish":[{"value":{"kind":"greetings","saved":{"shortcutId":7,"period":14},"ownAvatar":"peer:1"},"delayMs":200}]}}},"account.me":{"byArgument":{"":{"publish":[{"value":null,"delayMs":300}]}}}}},
+    "sourceOrderrmd": {"libraries":{"business.quickReplies":{"byArgument":{"":{"publish":[{"value":[{"id":7,"shortcut":"hello","total":2,"preview":{"text":"QA","marks":[]}}],"delayMs":100}]}}},"account.me":{"byArgument":{"":{"publish":[{"value":null,"delayMs":200}]}}},"business.message":{"byArgument":{"greetings":{"publish":[{"value":{"kind":"greetings","saved":{"shortcutId":7,"period":14},"ownAvatar":"peer:1"},"delayMs":300}]}}}}},
+    "sourceOrdermdr": {"libraries":{"account.me":{"byArgument":{"":{"publish":[{"value":null,"delayMs":100}]}}},"business.message":{"byArgument":{"greetings":{"publish":[{"value":{"kind":"greetings","saved":{"shortcutId":7,"period":14},"ownAvatar":"peer:1"},"delayMs":200}]}}},"business.quickReplies":{"byArgument":{"":{"publish":[{"value":[{"id":7,"shortcut":"hello","total":2,"preview":{"text":"QA","marks":[]}}],"delayMs":300}]}}}}},
+    "sourceOrdermrd": {"libraries":{"account.me":{"byArgument":{"":{"publish":[{"value":null,"delayMs":100}]}}},"business.quickReplies":{"byArgument":{"":{"publish":[{"value":[{"id":7,"shortcut":"hello","total":2,"preview":{"text":"QA","marks":[]}}],"delayMs":200}]}}},"business.message":{"byArgument":{"greetings":{"publish":[{"value":{"kind":"greetings","saved":{"shortcutId":7,"period":14},"ownAvatar":"peer:1"},"delayMs":300}]}}}}}
   }
 }
