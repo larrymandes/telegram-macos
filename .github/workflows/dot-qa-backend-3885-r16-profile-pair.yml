@@ -1,0 +1,410 @@
+# REVIEWED one-shot retained-package diagnostic; original HOLD remains unchanged.
+# No source checkout/build/package/save, original failed job status is never overridden.
+name: R16 immutable retained package profile pair only
+'on':
+  push:
+    branches: [dot-qa-backend-3885-r2]
+    paths: [.github/workflows/dot-qa-backend-3885-r16-profile-pair.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dot-3885-r16-profile-pair-once
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    if: ${{ github.repository == 'larrymandes/telegram-macos' && github.ref == 'refs/heads/dot-qa-backend-3885-r2' && github.event_name == 'push' && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      R16_PAIR_ACTIVATION: AUTHORIZED_ONE_SEPARATE_RETAINED_PROFILE_PAIR_REVIEWED
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Require exact immutable producer evidence, unique new execution and independently reviewed activation before cache access
+        id: bind
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$R16_PAIR_ACTIVATION" = 'AUTHORIZED_ONE_SEPARATE_RETAINED_PROFILE_PAIR_REVIEWED'
+          test "$GITHUB_EVENT_NAME" = push
+          test "$RUNNER_OS" = Linux
+          test "$(uname -m)" = x86_64
+          mkdir "$RUNNER_TEMP/frozen" "$GITHUB_WORKSPACE/proof"; cd "$RUNNER_TEMP/frozen"
+          printf '%s\n' 'HOLD: separate route replay incomplete. Original candidate gate remains HOLD.' > "$GITHUB_WORKSPACE/proof/replay-result.txt"
+          cat > 'provenance.py' <<'PY_FROZEN'
+          import hashlib, json, os, re, stat, sys, zipfile
+          from pathlib import Path, PurePosixPath
+          D=Path(os.environ['RUNNER_TEMP'])/'frozen'
+          R='larrymandes/telegram-macos'; B='dot-qa-backend-3885-r2'; F='refs/heads/'+B
+          WF='.github/workflows/dot-qa-backend-3885-r16-profile-pair.yml'
+          PARENT='76ba94ccdfbcfdd73b3391aee4b348a3f94d30d6'
+          LOOM='af3bd481c37cbe598feece9143d63f98a56c7a41'
+          PRIV='32c67f0439d687ab81fb288ec40ca7df5f9d5e8b'; PUB='e78e9afbfced7288386b98c9bb0c8cb730c71efc'
+          DEPS='1486e6419c8c2c8c03d296047ec0dbdb1d9f5ab0b67bb2e769c4406f2da76673'
+          VERS='7035e2b7eb48dc31579acdc45dbf2e5ebbc33b94e1d3c3984357c4444eda42ad'
+          DRIVER='bb9ae5f55e5e14bc1879608e919e324d4e4a80b867f2f17ae1991cd23cc38d4e'
+          CASES={
+          'before': ('9bafa70d63b689ed4ae57251f7f3b1cab49d32ea',52232466417,161523182599,'848b1816b53ae20d5186af33ed05ad7ab0597e86','before','8b04fe47e1c478e3f6f8f8f96beaf0aa1c85c653',18031063258,4496983,'75c0d05bfc2487a655c7ad9284460037f4ef5d45bdde8d1ef465c4508f1db990',12854093963,382604995,383527934,'40be2861579fd0b4af56c2b8a9b56d98e276e31a262e8ea6221d568fff82f4c1','5e3b4b0d9351288358f82ce74ec8db8277d1ba8d0bccf55de645f8169d3f3bbc',159),
+          'after': ('cc80cab3c3eeeb448943916581bfe9ec36bec8e1',52277373710,161668836576,PARENT,'after-crash-retry','02c7b3f2b02877b3e3191360134861cda1d97275',18050158642,4343837,'ce59789730c39ab38f743e00b747ba2cdb762f4b21f80f4f1e40204da690d54f',12867074153,382572224,383505579,'0d9aa0f53f9e2af1461b1466316a80c2bf4bab809dcaed6f3960bc2c114658ba','956a04cc49921c6d58f396e93333ee33d22b678eedfef2ab0480135f4b35d19a',177)}
+          def sha(raw): return hashlib.sha256(raw).hexdigest()
+          def need(b,msg):
+              if not b: raise ValueError(msg)
+          def get(*args,raw=False):
+              import subprocess
+              data=subprocess.check_output(['gh','api',*map(str,args)], timeout=75)
+              return data if raw else json.loads(data)
+          def repo(s):return 'repos/'+R+'/'+s
+          def key(c):return 'r16-host-linux-debug-swift644-'+'-'.join((c[0],LOOM,PRIV,PUB,DEPS,c[12]))
+          def binds(side,zbytes):
+              c=CASES[side]; app,run,job,src,tag,wblob,aid,flen,fdigest,cid,clen,size,pkg,manifest,count=c
+              need(len(zbytes)==flen and sha(zbytes)==fdigest,'wrong evidence bytes')
+              import io
+              with zipfile.ZipFile(io.BytesIO(zbytes)) as z:
+                  nn=z.namelist(); need(len(nn)==len(set(nn))==count and z.testzip() is None,'damaged ZIP')
+                  for q in z.infolist():
+                      n=q.filename
+                      need(q.orig_filename==n and str(PurePosixPath(n))==n and not n.startswith('/') and '\\' not in n and '..' not in PurePosixPath(n).parts and stat.S_ISREG(q.external_attr>>16) and not (q.flag_bits&1),'unsafe proof member')
+                  def t(n):return z.read(n).decode().strip()
+                  need(t('provenance.txt').splitlines()[:4]==['App: '+app,'Loom: '+LOOM,'Private iOS gitlink not used: '+PRIV,'Public iOS substitute: '+PUB],'input provenance')
+                  need(t('package.sha256').split()[0]==pkg and int(t('package-bytes.txt'))==size and t('package-cache-key.txt')==key(c) and sha(z.read('packages.txt'))==DEPS and 'package-license-HOLD.txt' not in nn,'archive provenance')
+                  need(t('routes/driver-script.sha256').split()[0]==DRIVER and sha(z.read('packaged-file-manifest.sha256'))==manifest and len(t('packaged-file-manifest.sha256').splitlines())==4864,'manifest')
+                  need(t('routes/retention-status.txt')=='retention_verified=1' and t('routes/packaged-post-route-check.txt')=='PASS: archive and all packaged-file SHA digests matched after native routes','postcheck')
+                  expect='QUALIFIED exact packaged sample native AT-SPI {} route; human screenshot review required. No live server/member-write or physical-device proof.'
+                  need(t('routes/contacts/result.txt')==expect.format('contacts') and t('routes/permissions/result.txt')==expect.format('permissions'),'independent routes')
+                  need(t('routes/profile/result.txt')==(expect.format('profile') if side=='before' else 'HOLD stage=profile: Hold: 02-profile: expected route state absent before captured frame'),'original profile')
+                  need(('routes/profile/02-profile.png' in nn)==(side=='before'),'canonical original')
+                  need(t('result.txt').startswith('QUALIFIED:' if side=='before' else 'HOLD:') and t('routes/profile/exit-codes.txt')==('route_exit=0 tee_exit=0' if side=='before' else 'route_exit=1 tee_exit=0'),'original outcome')
+                  return z.read('packaged-file-manifest.sha256')
+          def unique(c,rows):
+              matched=[x for x in rows if x['ref']==F and x['key']==key(c)]
+              need(len(matched)==1 and (matched[0]['id'],matched[0]['version'],matched[0]['size_in_bytes'])==(c[9],VERS,c[10]),'cache metadata')
+          def origin():
+              e=os.environ; need((e['GITHUB_REPOSITORY'],e['GITHUB_REF'],e['GITHUB_RUN_ATTEMPT'])==(R,F,'1'),'origin')
+              head=e['GITHUB_SHA']; event=json.loads(Path(e['GITHUB_EVENT_PATH']).read_bytes())
+              need((event['before'],event['after'],event['ref'],event['forced'],event['deleted'],event['created'])==(PARENT,head,F,False,False,False),'stale event')
+              need(get(repo('git/ref/heads/'+B))['object']['sha']==head,'branch moved')
+              commit=get(repo('commits/'+head)); need([x['sha'] for x in commit['parents']]==[PARENT] and [(x['filename'],x['status']) for x in commit['files']]==[(WF,'added')],'not single-file addition')
+              rid=int(e['GITHUB_RUN_ID']); live=get(repo('actions/runs/'+str(rid)))
+              need((live['id'],live['event'],live['run_attempt'],live['head_sha'],live['head_branch'],live['path'],live['status'],live['conclusion'],live['repository']['full_name'],live['head_repository']['full_name'])==(rid,'push',1,head,B,WF,'in_progress',None,R,R),'wrong current workflow run')
+              wid=live['workflow_id']; need(type(wid) is int and wid>0,'unbound numeric workflow id')
+              old=get(repo('actions/workflows/'+str(wid)+'/runs?branch='+B+'&event=push&per_page=5'))
+              need(old['total_count']==1 and [(r['id'],r['workflow_id'],r['run_attempt'],r['path'],r['head_sha']) for r in old['workflow_runs']]==[(rid,wid,1,WF,head)],'duplicate or wrong activation')
+          def proofs():
+              origin()
+              for side,c in CASES.items():
+                  app,run,job,src,tag,wblob,aid,flen,fdigest,cid,clen,size,pkg,manifest,count=c
+                  wpath='.github/workflows/dot-qa-backend-3885-r16-'+tag+'.yml'; result='success' if side=='before' else 'failure'
+                  r=get(repo('actions/runs/'+str(run))); need((r['event'],r['run_attempt'],r['head_sha'],r['head_branch'],r['path'],r['status'],r['conclusion'],r['repository']['full_name'],r['head_repository']['full_name'])==('push',1,src,B,wpath,'completed',result,R,R),'wrong run')
+                  j,=get(repo('actions/runs/'+str(run)+'/attempts/1/jobs?per_page=100'))['jobs']
+                  need((j['id'],j['name'],j['run_id'],j['run_attempt'],j['head_sha'],j['status'],j['conclusion'])==(job,'native',run,1,src,'completed',result),'wrong job')
+                  failures=[s['name'] for s in j['steps'] if s['conclusion']!='success']
+                  expected=['Native exact locally validated package sample and named AT-SPI routes','Validate bounded proof and preserve explicit HOLD marker']
+                  need(failures==([] if side=='before' else expected),'wrong failed steps')
+                  k=13 if side=='before' else 14
+                  names=['Source-build full app and helpers with bounded jobs (no retry)','Official exact Debug package (no route or smoke before retention)','Verify archive eligibility and free cache reserve for the '+('baseline' if side=='before' else 'candidate')+' archive','Preserve bounded exact package before mock or native UI tests','Verify exact branch-scoped cache entry saved before QA','Build standalone driver and run named mock screens first']
+                  for number,name in enumerate(names,k):
+                      hit,=[s for s in j['steps'] if s['name']==name]
+                      need((hit['number'],hit['status'],hit['conclusion'])==(number,'completed','success'),'wrong producing step: '+name)
+                  arts=get(repo('actions/runs/'+str(run)+'/artifacts?per_page=100')); a,=arts['artifacts']
+                  need((a['id'],a['name'],a['size_in_bytes'],a['digest'],a['expired'],a['workflow_run']['id'],a['workflow_run']['head_sha'])==(aid,'backend-3885-r16-'+tag+'-'+app,flen,'sha256:'+fdigest,False,run,src),'wrong artifact')
+                  orig=get(repo('contents/'+wpath+'?ref='+src)); need(orig['sha']==wblob,'wrong producer blob')
+                  if side=='after':
+                      import base64
+                      wf=base64.b64decode(orig['content']); need(hashlib.sha1(b'blob '+str(len(wf)).encode()+b'\0'+wf).hexdigest()==wblob,'producer bytes')
+                      D.joinpath('producer.yml').write_bytes(wf)
+                  zbytes=get(repo('actions/artifacts/'+str(aid)+'/zip'),raw=True); data=binds(side,zbytes)
+                  unique(c,get('-X','GET',repo('actions/caches'),'-f','key='+key(c),'-f','ref='+F,'-f','per_page=100')['actions_caches'])
+                  (D/(side+'.manifest')).write_bytes(data)
+                  import io
+                  with zipfile.ZipFile(io.BytesIO(zbytes)) as z:(D/(side+'.dpkg')).write_bytes(z.read('packages.txt'))
+                  with open(eout(),'a') as f:print(f'{side}_key={key(c)}',file=f)
+          def eout():return os.environ['GITHUB_OUTPUT']
+          if __name__=='__main__':proofs()
+          PY_FROZEN
+          cat > 'fixed-observations.py.txt' <<'PY_FROZEN'
+          def observe_pair(name,crop,expected,predicate):
+              # Predeclared timeline. Never choose a best frame. Both terminal samples must pass.
+              # The first sample is recorded regardless of outcome, not a pass by itself.
+              import hashlib
+              ledger=[]
+              for i in range(1,4):
+                  if i>1: time.sleep(.50)
+                  prefix=f'{name}-observation-{i}'
+                  own(); ta=time.monotonic_ns(); before=snapshot()
+                  (proof/f'{prefix}-before-tree.json').write_text(json.dumps([r for _,r in before]))
+                  pre=bool(predicate(before)); own()
+                  call('import','-window',wid,proof/f'{prefix}.png')
+                  after=snapshot(); tb=time.monotonic_ns()
+                  (proof/f'{prefix}-tree.json').write_text(json.dumps([r for _,r in after]))
+                  post=bool(predicate(after)); own()
+                  with Image.open(proof/f'{prefix}.png') as im:
+                      req(im.size==(1200,800),'native screenshot geometry mismatch')
+                      im.crop(crop).convert('RGB').resize(((crop[2]-crop[0])*2,(crop[3]-crop[1])*2)).save(proof/f'{prefix}-ocr.png')
+                  results={str(mode):out('tesseract',proof/f'{prefix}-ocr.png','stdout','--psm',str(mode)) for mode in (6,11)}
+                  (proof/f'{prefix}-ocr.txt').write_text(json.dumps(results,indent=2))
+                  ocr_ok=any(all(norm(w) in norm(ocr) for w in expected) for ocr in results.values())
+                  ledger.append({'n':i,'pid':app.pid,'wid':wid,'start_ns':ta,'end_ns':tb,'pre':pre,'post':post,'ocr':ocr_ok})
+                  (proof/'observation-ledger.json').write_text(json.dumps(ledger,indent=2))
+              req(len(ledger)==3 and all(x['pre'] and x['post'] and x['ocr'] for x in ledger[1:]),'predeclared last TWO frames lack full original profile predicate/OCR')
+              # Operate the original capture once too; no fallback to previous or preserved diagnostic.
+              capture(name,crop,expected,predicate=predicate)
+          PY_FROZEN
+          cat > 'make-route.py' <<'PY_FROZEN'
+          import hashlib, os
+          from pathlib import Path
+          from textwrap import dedent
+          D=Path(os.environ['RUNNER_TEMP'])/'frozen'
+          raw=(D/'producer.yml').read_text()
+          start=raw.split('          cat > "$RUNNER_TEMP/r16-route.py" <<\'PYROUTE\'\n'); assert len(start)==2
+          parts=start[1].split('          PYROUTE\n');assert len(parts)==2
+          original=dedent(parts[0])
+          assert hashlib.sha256(original.encode()).hexdigest()=='bb9ae5f55e5e14bc1879608e919e324d4e4a80b867f2f17ae1991cd23cc38d4e'
+          # All matching rules/geometry/OCR and same-process checks are in the immutable producer.
+          # Record EVERY profile-stage snapshot, including unsuccessful wait polls, with a ceiling.
+          from_at='def choose(rows,pred):'
+          prefix="""_native_snapshot=snapshot
+          _trace_counter=0
+          def snapshot():
+              global _trace_counter
+              rows=_native_snapshot()
+              if stage=='profile':
+                  _trace_counter+=1
+                  req(_trace_counter<=100,'profile snapshot budget exceeded')
+                  (proof/f'profile-trace-{_trace_counter:03}.json').write_text(json.dumps({'t_ns':time.monotonic_ns(),'pid':app.pid,'wid':wid,'rows':[r for _,r in rows]}))
+              return rows
+          
+          """
+          ins=(D/'fixed-observations.py.txt').read_text()
+          assert original.count(from_at)==1 and original.count(" capture('02-profile',")==1
+          patched=original.replace(from_at,prefix+ins+'\n'+from_at).replace(" capture('02-profile',"," observe_pair('02-profile',")
+          compile(patched,'r16-profile-replay','exec')
+          (D/'route.py').write_text(patched)
+          PY_FROZEN
+          cat > 'unpack.py' <<'PY_FROZEN'
+          import hashlib, json, os, shutil, stat, sys, tarfile
+          from pathlib import Path, PurePosixPath
+          from provenance import CASES, D, need
+          side=sys.argv[1]; c=CASES[side]
+          staged=Path(os.environ['RUNNER_TEMP'])/'Telegram-linux-x86_64.tar.gz'
+          archive=D/(side+'.tar.gz')
+          need(not archive.exists() and staged.is_file() and not staged.is_symlink() and staged.stat().st_size==c[11],'wrong restored file')
+          with staged.open('rb') as f:need(hashlib.file_digest(f,'sha256').hexdigest()==c[12],'wrong package digest')
+          staged.rename(archive)
+          with tarfile.open(archive,'r:gz') as t:
+              seen=set(); total=0; regular=0
+              for m in t:
+                  p=PurePosixPath(m.name)
+                  need(str(p)==m.name and p.parts and p.parts[0]=='Telegram-linux-x86_64' and '..' not in p.parts and '\\' not in m.name and not any(ord(v)<32 for v in m.name),'unsafe path')
+                  need((m.isfile() or m.isdir()) and m.mode&0o6000==0 and m.name not in seen and m.size>=0,'unsafe tar member')
+                  seen.add(m.name); total+=m.size; regular+=m.isfile()
+                  need(len(seen)<15000 and total<4_500_000_000,'archive bound')
+              need(regular==4864,'unexpected number of files')
+          dest=D/side; dest.mkdir()
+          import subprocess
+          subprocess.run(['tar','--no-same-owner','--no-same-permissions','-xzf',str(archive),'-C',str(dest)],check=True)
+          PY_FROZEN
+          cat > 'review.py' <<'PY_FROZEN'
+          import ast, hashlib, json, os, re, sys, subprocess
+          from pathlib import Path
+          from PIL import Image, ImageChops
+          from provenance import D, need
+          root=Path(os.environ['GITHUB_WORKSPACE'])/'proof'
+          native=ast.parse((D/'route.py').read_text()); space={}
+          for name in ('norm','onscreen','choose','profile'):
+              matches=[n for n in ast.walk(native) if isinstance(n,ast.FunctionDef) and n.name==name]
+              need(len(matches)==1,'ambiguous original predicate')
+              exec(compile(ast.Module(body=matches,type_ignores=[]),'frozen matcher','exec'),space)
+          def profile(rows):return bool(space['profile']([(None,r) for r in rows]))
+          TOKENS=('Lab Group','3 members','Everybody who works in the lab','Members','Alice Cooper','Bob Marley')
+          def checked_ocr(txt):
+              n=space['norm'];return any(all(n(w) in n(x) for w in TOKENS) for x in txt.values())
+          def load(path):return json.loads(path.read_text())
+          def leg(side):
+              p=root/side; imlist=[]
+              need((p/'exit-codes.txt').read_text().strip()=='route_exit=0 tee_exit=0','native exit: '+side)
+              need((p/'result.txt').read_text().strip()=='QUALIFIED exact packaged sample native AT-SPI profile route; human screenshot review required. No live server/member-write or physical-device proof.','native profile')
+              need('OfflineAccountSeed: switched to the offline account' in (p/'app.log').read_text() and not list(p.glob('hold-*')),'sample/abnormal exit')
+              pid,wid=re.search(r'^PID=(\d+) WID=(\d+)$',(p/'window.txt').read_text(),re.M).groups()
+              actions=load(p/'actions.json'); need(set(actions)=={'group-header'} and actions['group-header']['accepted'] is True,'unexpected action')
+              need(load(p/'01-group-ocr.txt')['matches'] is True and not profile(load(p/'01-group-tree.json')),'initial state')
+              at=load(p/'atspi-pids.json'); need(at['expected']==int(pid) and at['observed'].count(int(pid))==1,'wrong AX root')
+              trace=sorted(p.glob('profile-trace-*.json')); need(6<=len(trace)<=100,'snapshot trace')
+              prev=-1
+              for i,f in enumerate(trace,1):
+                  a=load(f);need(f.name==f'profile-trace-{i:03}.json' and (str(a['pid']),a['wid'])==(pid,wid) and a['t_ns']>prev,'trace integrity');prev=a['t_ns']
+              records=load(p/'observation-ledger.json');need([a['n'] for a in records]==[1,2,3],'observation inventory')
+              prev=-1
+              for i in [1,2,3,4]:
+                  n='02-profile-observation-'+str(i) if i<4 else '02-profile'
+                  pre=profile(load(p/(n+'-before-tree.json')));post=profile(load(p/(n+'-tree.json')))
+                  with Image.open(p/(n+'.png')) as im:
+                      need(im.size==(1200,800),'frame geometry')
+                      tile=im.crop((300,0,1200,650)).convert('RGB').resize((1800,1300))
+                  with Image.open(p/(n+'-ocr.png')) as recorded:
+                      need(tile.size==recorded.size and tile.tobytes()==recorded.convert('RGB').tobytes(),'mismatched OCR crop')
+                  result=load(p/(n+'-ocr.txt'))
+                  fresh={str(m):subprocess.check_output(['tesseract',str(p/(n+'-ocr.png')),'stdout','--psm',str(m)],stderr=subprocess.DEVNULL,text=True,timeout=10).strip() for m in (6,11)}
+                  need(fresh==result,'OCR differs on independent re-read')
+                  ok=checked_ocr(result)
+                  if i<4:
+                      a=records[i-1]; need((str(a['pid']),a['wid'])==(pid,wid) and a['end_ns']>=a['start_ns']>prev and (a['pre'],a['post'],a['ocr'])==(pre,post,ok),'ledger discrepancy');prev=a['end_ns']
+                  if i>=2:need(pre and post and ok,'terminal profile evidence missing')
+              return Image.open(p/'02-profile.png').convert('RGB').crop((300,0,1200,650))
+          a,b=leg('before'),leg('after')
+          d=ImageChops.difference(a,b)
+          bbox=d.getbbox()
+          (root/'pane-comparison.json').write_text(json.dumps({'crop':[300,0,1200,650],'equal':bbox is None,'diff_bbox':bbox}))
+          need(bbox is None,'native information panes differ; hold for human visual/product review')
+          (root/'replay-result.txt').write_text('SEPARATE DIAGNOSTIC: both fixed terminal observations and original canonical capture qualified for both exact retained packages. Identical predefined 900x650 profile crop (x300:y0 to x1200:y650). Human review required. Prior candidate HOLD and test CI status unchanged. No PR, live-account or performance qualification.\n')
+          PY_FROZEN
+          python3 -B provenance.py
+          python3 -B make-route.py
+          sha256sum route.py fixed-observations.py.txt review.py provenance.py unpack.py > "$GITHUB_WORKSPACE/proof/instrumentation.txt"
+      - name: Install only route runtime inputs and verify relevant native-rendering versions against both immutable package records
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/frozen"; cd "$d"
+          . /etc/os-release; test "$ID:$VERSION_ID" = ubuntu:24.04
+          sudo apt-get update -qq
+          p=(python3 python3-pil python3-gi gir1.2-atspi-2.0 at-spi2-core libasound2t64 libpulse0 libpipewire-0.3-0t64 libglib2.0-0t64 libgbm1 libdrm2 libegl1 libgl1 libx11-6 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 libxtst6 libfontconfig1 libfreetype6 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libwebkit2gtk-4.1-0 bubblewrap xdg-dbus-proxy libwayland-client0 libx11-xcb1 libxcb-randr0 libxcb-xfixes0 xvfb xauth openbox imagemagick xdotool x11-utils mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji tesseract-ocr tesseract-ocr-eng dbus-x11)
+          sudo apt-get install -y --no-install-recommends "${p[@]}"
+          cmp before.dpkg after.dpkg
+          dpkg-query -W -f='${Package} ${Version}\n' "${p[@]}" | LC_ALL=C sort -u > "$GITHUB_WORKSPACE/proof/route-runtime.txt"
+          while IFS= read -r line; do grep -Fqx "$line" before.dpkg || { echo "Runtime input differs: $line"; exit 1; }; done < "$GITHUB_WORKSPACE/proof/route-runtime.txt"
+          test "$(wc -l < "$GITHUB_WORKSPACE/proof/route-runtime.txt")" -eq "${#p[@]}"
+          df -Pk "$RUNNER_TEMP" | awk 'NR==2 {exit !($4>=10000000)}'
+          test ! -e "$RUNNER_TEMP/Telegram-linux-x86_64.tar.gz"
+          test ! -L "$RUNNER_TEMP/Telegram-linux-x86_64.tar.gz"
+          uname -a > "$GITHUB_WORKSPACE/proof/runner.txt"
+      - name: Restore before only by the independently vouched exact key, no fallback or save
+        id: before
+        timeout-minutes: 5
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/Telegram-linux-x86_64.tar.gz
+          key: ${{ steps.bind.outputs.before_key }}
+          fail-on-cache-miss: true
+      - name: Verify and relocate before safe archive and exact complete manifest before either app starts
+        timeout-minutes: 4
+        env:
+          SIDE: before
+          EXACT_HIT: ${{ steps.before.outputs.cache-hit }}
+          PRIMARY_KEY: ${{ steps.before.outputs.cache-primary-key }}
+          MATCHED_KEY: ${{ steps.before.outputs.cache-matched-key }}
+          EXPECTED_KEY: ${{ steps.bind.outputs.before_key }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/frozen"; cd "$d"
+          test -n "$SIDE"; [[ "$SIDE" == before || "$SIDE" == after ]]
+          test "$EXACT_HIT" = true
+          test -n "$EXPECTED_KEY"
+          test "$PRIMARY_KEY" = "$EXPECTED_KEY"
+          test "$MATCHED_KEY" = "$EXPECTED_KEY"
+          python3 -B unpack.py "$SIDE"
+          pack="$d/$SIDE/Telegram-linux-x86_64"
+          test -x "$pack/Telegram"
+          test -x "$pack/Telegram.bin"
+          test -z "$(find "$pack" ! -type d ! -type f -print -quit)"
+          (cd "$pack" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | cmp - "$d/$SIDE.manifest"
+          p="$GITHUB_WORKSPACE/proof/$SIDE"
+          mkdir "$p"; cp "$SIDE.manifest" "$p/package-manifest.txt"
+          env -u LD_LIBRARY_PATH ldd "$pack/Telegram.bin" > "$p/relocated-ldd.txt"
+          ! grep -q 'not found' "$p/relocated-ldd.txt" || exit 1
+          for lib in libswiftCore.so libloom_gpui.so libcall_engine.so; do grep -F "$lib => $pack/lib/$lib " "$p/relocated-ldd.txt"; done
+          printf 'archive=%s\nmanifest=%s\n' "$(sha256sum "$d/$SIDE.tar.gz" | cut -d' ' -f1)" "$(sha256sum "$d/$SIDE.manifest" | cut -d' ' -f1)" > "$p/preflight.txt"
+      - name: Restore after only by the independently vouched exact key, no fallback or save
+        id: after
+        timeout-minutes: 5
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/Telegram-linux-x86_64.tar.gz
+          key: ${{ steps.bind.outputs.after_key }}
+          fail-on-cache-miss: true
+      - name: Verify and relocate after safe archive and exact complete manifest before either app starts
+        timeout-minutes: 4
+        env:
+          SIDE: after
+          EXACT_HIT: ${{ steps.after.outputs.cache-hit }}
+          PRIMARY_KEY: ${{ steps.after.outputs.cache-primary-key }}
+          MATCHED_KEY: ${{ steps.after.outputs.cache-matched-key }}
+          EXPECTED_KEY: ${{ steps.bind.outputs.after_key }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/frozen"; cd "$d"
+          test -n "$SIDE"; [[ "$SIDE" == before || "$SIDE" == after ]]
+          test "$EXACT_HIT" = true
+          test -n "$EXPECTED_KEY"
+          test "$PRIMARY_KEY" = "$EXPECTED_KEY"
+          test "$MATCHED_KEY" = "$EXPECTED_KEY"
+          python3 -B unpack.py "$SIDE"
+          pack="$d/$SIDE/Telegram-linux-x86_64"
+          test -x "$pack/Telegram"
+          test -x "$pack/Telegram.bin"
+          test -z "$(find "$pack" ! -type d ! -type f -print -quit)"
+          (cd "$pack" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | cmp - "$d/$SIDE.manifest"
+          p="$GITHUB_WORKSPACE/proof/$SIDE"
+          mkdir "$p"; cp "$SIDE.manifest" "$p/package-manifest.txt"
+          env -u LD_LIBRARY_PATH ldd "$pack/Telegram.bin" > "$p/relocated-ldd.txt"
+          ! grep -q 'not found' "$p/relocated-ldd.txt" || exit 1
+          for lib in libswiftCore.so libloom_gpui.so libcall_engine.so; do grep -F "$lib => $pack/lib/$lib " "$p/relocated-ldd.txt"; done
+          printf 'archive=%s\nmanifest=%s\n' "$(sha256sum "$d/$SIDE.tar.gz" | cut -d' ' -f1)" "$(sha256sum "$d/$SIDE.manifest" | cut -d' ' -f1)" > "$p/preflight.txt"
+      - name: Recheck branch guard immediately before running only both native offline profile actions
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/frozen"
+          python3 -B -c 'from provenance import origin; origin()'
+      - name: Run the identical fixed protocol once per freshly isolated profile; preserve every transient
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/frozen"
+          for side in before after; do
+            p="$GITHUB_WORKSPACE/proof/$side"; pack="$d/$side/Telegram-linux-x86_64"
+            home="$d/home-$side"
+            mkdir -m700 "$home" "$home/runtime"
+            set +e
+            (cd "$RUNNER_TEMP" && env -i PATH=/usr/bin:/bin HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_CACHE_HOME="$home/cache" XDG_RUNTIME_DIR="$home/runtime" LANG=C.UTF-8 LC_ALL=C.UTF-8 XDG_SESSION_TYPE=x11 GPUI_RENDERER=cpu TG_OFFLINE_SEED_MESSAGES=1 timeout --kill-after=10s 150s dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' /usr/bin/python3 -B "$d/route.py" "$d/raw-$side" "$p" "$pack/Telegram" "$pack/Telegram.bin" profile) 2>&1 | tee "$p/route.log"
+            ret=("${PIPESTATUS[@]}")
+            set -e
+            printf 'route_exit=%s tee_exit=%s\n' "${ret[0]}" "${ret[1]}" > "$p/exit-codes.txt"
+            (cd "$pack" && test -z "$(find . ! -type d ! -type f -print -quit)" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | cmp - "$d/$side.manifest"
+            printf 'archive=%s\nmanifest=%s\n' "$(sha256sum "$d/$side.tar.gz" | cut -d' ' -f1)" "$(sha256sum "$d/$side.manifest" | cut -d' ' -f1)" > "$p/postflight.txt"
+            cmp "$p/preflight.txt" "$p/postflight.txt"
+          done
+          /usr/bin/python3 -B "$d/review.py"
+      - name: Validate limited evidence for hand review even on disagreement; never upload package or raw home
+        id: limit
+        if: always() && steps.bind.outcome == 'success'
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          test -d proof
+          python3 -B - <<'PYBOUND'
+          import os, pathlib, hashlib, json
+          p=pathlib.Path('proof'); files=[]; total=0
+          for f in p.rglob('*'):
+              assert not f.is_symlink() and (f.is_file() or f.is_dir())
+              if not f.is_file():continue
+              assert not f.name.startswith('.') and f.suffix in {'.txt','.log','.json','.png'}
+              n=f.stat().st_size; total+=n
+              assert n<=12_000_000 and total<=90_000_000 and len(files)<500
+              files.append((str(f.relative_to(p)),n,hashlib.sha256(f.read_bytes()).hexdigest()))
+          assert files
+          (p/'evidence-inventory.json').write_text(json.dumps(sorted(files),indent=2))
+          PYBOUND
+          echo safe=true >> "$GITHUB_OUTPUT"
+      - name: Upload separate bounded profile diagnostic only
+        if: always() && steps.limit.outputs.safe == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r16-retained-profile-pair-${{ github.run_id }}
+          path: proof/
+          retention-days: 3
+          if-no-files-found: error
