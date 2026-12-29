@@ -1,0 +1,539 @@
+# INERT PRIVATE CANDIDATE WORKFLOW, never install/run absent separate authorization.
+# Exact frozen R4 source only; based on reviewed B3 Git blob 783ad3aac08dda295b8960e91a204f1de2bf0e7d; no product patch, cache restore, stub or retry.
+name: BusinessUI 6777 B4 frozen candidate Linux app (public iOS mirror)
+'on':
+  push:
+    branches:
+    - dot-qa-business-6777-b4
+    paths:
+    - .github/workflows/dot-qa-business-6777-b4.yml
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dot-qa-business-6777-b4
+  cancel-in-progress: false
+jobs:
+  candidate:
+    if: ${{ github.repository == 'larrymandes/telegram-macos' && github.event.repository.private == false && github.ref == 'refs/heads/dot-qa-business-6777-b4' && github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      APP_REF: 0d37eacf1725137743dda29826aa4c390cd945b1
+      LOOM_REF: 59d5c85f38252fc82139099fdd02fc891fa225e4
+      IOS_PRIVATE_GITLINK: 3424044f5e30f889be71d1c5f54e7dd8f7614a12
+      IOS_PUBLIC_REF: 2efda7549bf859b3dbb66d81012616d4b70ec80d
+      JOBS: '2'
+      CARGO_BUILD_JOBS: '2'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      MAX_PACKAGE_BYTES: '490000000'
+      CACHE_LIMIT_BYTES: '9000000000'
+      APP_TREE: 6140792e2b12e5ebe4bc8a9b84116457410a8f36
+      POST_SYNC_REVIEW: REBOUND_76d585a9
+      IOS_AUTH_BLOB: 2864a9417aeddd7289b6fd987eb77bad78b62a50
+      BASE_REF: 76d585a9e84d933e784d829a378757748ffca343
+      BASE_TREE: 4274ab3aa5cbbf76dc4158246b2b1a9e875a3bb0
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - name: Verify exact frozen candidate and official base compatibility fix
+      run: |
+        set -euo pipefail
+        test "$POST_SYNC_REVIEW" = 'REBOUND_76d585a9'
+        test "$APP_REF" = 0d37eacf1725137743dda29826aa4c390cd945b1
+        test "$BASE_REF" = 76d585a9e84d933e784d829a378757748ffca343
+        test "$IOS_PUBLIC_REF" = 2efda7549bf859b3dbb66d81012616d4b70ec80d
+        test "$GITHUB_REPOSITORY" = larrymandes/telegram-macos
+        test "$GITHUB_REF" = refs/heads/dot-qa-business-6777-b4
+        test "$GITHUB_EVENT_NAME" = push
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: larrymandes/telegram-macos
+        ref: ${{ env.APP_REF }}
+        persist-credentials: false
+        fetch-depth: 0
+    - name: Verify one QA-only child, exact candidate commit/base/changed paths and all frozen postimages
+      run: |
+        set -euo pipefail
+        mkdir -p proof
+        test "$GITHUB_REPOSITORY" = larrymandes/telegram-macos
+        test "$GITHUB_REF" = refs/heads/dot-qa-business-6777-b4
+        test "$GITHUB_EVENT_NAME" = push
+        gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" | python3 -c 'import json,sys,os; p=json.load(sys.stdin); f=p["files"]; assert len(p["parents"])==1 and p["parents"][0]["sha"]==os.environ["APP_REF"] and len(f)==1 and f[0]["filename"]==".github/workflows/dot-qa-business-6777-b4.yml" and f[0]["status"]=="added","not a single QA-only commit"'
+        test "$(git rev-parse HEAD)" = "$APP_REF"
+        test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
+        test "$(git rev-list --parents -n1 HEAD)" = "$APP_REF $BASE_REF"
+        test "$(git rev-parse "$BASE_REF^{tree}")" = "$BASE_TREE"
+        # Independently verify the frozen base belongs to official upstream; no moving fork branch needed.
+        gh api "repos/TelegramMessenger/telegram-macos/git/commits/$BASE_REF" | python3 -c 'import json,sys,os; p=json.load(sys.stdin); assert p["sha"]==os.environ["BASE_REF"] and p["tree"]["sha"]==os.environ["BASE_TREE"]'
+        git -c core.quotepath=false diff --no-renames --name-status "$BASE_REF" "$APP_REF" > proof/candidate-changed-paths.tsv
+        python3 - <<'PY'
+        from pathlib import Path
+        expected=['M'+chr(9)+name for name in ["docs/loom/screens/app-data.md", "packages/BusinessUI/Sources/BusinessUI/BusinessPage.swift", "packages/BusinessUI/Sources/BusinessUI/Loom/business.message.loom", "packages/BusinessUI/Sources/BusinessUI/Loom/business.message.mock.json", "packages/BusinessUI/Sources/BusinessUI/Loom/business.message.test.loom", "packages/BusinessUI/Sources/BusinessUI/Loom/business.quickreplies.test.loom", "packages/LoomTelegram/Sources/LoomTelegram/Resources/TelegramLibraries.json", "packages/LoomTelegramAPI/Tests/LoomTelegramAPITests/LoomAppDataTests.swift"]]
+        actual=Path("proof/candidate-changed-paths.tsv").read_text().splitlines()
+        assert actual==expected,(actual,expected)
+        PY
+        test "$(wc -l < proof/candidate-changed-paths.tsv)" -eq 8
+        test "$(git ls-tree HEAD packages/Loom | awk '{print $3}')" = "$LOOM_REF"
+        test "$(git ls-tree HEAD submodules/telegram-ios | awk '{print $3}')" = "$IOS_PRIVATE_GITLINK"
+        test "$(git hash-object tools/engine/stage.py)" = 70f36f61e943ba93e7546a2268bc80474d491686
+        test "$(git hash-object tools/engine/files.py)" = 9317de953d9532881aef27875a886b6894c3f714
+        test "$(git hash-object tools/engine/Package.swift)" = 48e84dc7776366cc13c5983faee9b7f4f043677f
+        test "$(git hash-object tools/engine/Patches/engine.patch)" = d2547b20789a9899bb2de244d4a5cf229f8cefd0
+        test "$(git hash-object packages/TelegramHost/build.py)" = 444f625b61c207ead62c2fa20bb80dc59d59ab91
+        test "$(git hash-object packages/TelegramHost/Package.swift)" = 71a6e4b838dee7523050b77214dbcfb89802827c
+        test "$(git hash-object packages/TelegramHost/package.json)" = da8a28578b94d39d47433912d24f5c5bfcb7d6d6
+        test "$(git hash-object tools/package-app/package.py)" = 7bc4fdc448cae0cd67b35fb1b8e94614dbe016ca
+        test "$(git hash-object packages/TelegramHost/Sources/TelegramDesktop/main.swift)" = 3f513d702834b5d67f216139808541834a2f3d86
+        test "$(git hash-object packages/TelegramHost/Sources/TelegramStart/StartPages.swift)" = 49dbdd25559bd97f7c0b137c04ea0001f840d5c7
+        test "$(git hash-object packages/TelegramHelpers/Sources/TelegramHelpers/OfflineAccountSeed.swift)" = 9d2d6391cf3821e9a911a345b50735093b45ef7e
+        test "$(git hash-object packages/AuthUI/Sources/AuthUI/SignInRequests.swift)" = c2ca6bd4e58898d25261f834f2520f92fda5c4a4
+        test "$(git hash-object packages/BusinessUI/Sources/BusinessUI/BusinessPage.swift)" = d352b45efe5f58c2c4cbe2de5797d8b4005ee2cc
+        test "$(git hash-object packages/BusinessUI/Sources/BusinessUI/Loom/business.message.loom)" = 327558cfcfaab8d2e667a19a780fa811b6084d07
+        test "$(git hash-object packages/BusinessUI/Sources/BusinessUI/Loom/business.message.mock.json)" = 69cce3ac01864d7725a7a78d9898e9d9b165bf68
+        test "$(git hash-object packages/BusinessUI/Sources/BusinessUI/Loom/business.message.test.loom)" = 5602ad97b9eeb758164bea547dd7e23727915cdb
+        test "$(git hash-object Telegram-Mac/en.lproj/Localizable.strings)" = dc63fecb56c7994a2b79d84c9b3ec11685379e44
+        test "$(git hash-object packages/TelegramHost/README.md)" = 9fe2ccc3bb4bbb39f0ca3e3ebefeaaa51cb896e0
+        test "$(git hash-object tools/engine/README.md)" = 8aa4ae9a33b35cab84cf1ba57a2d631d921a9ba8
+        test "$(git hash-object docs/loom/screens/app-data.md)" = 94b21965301d6c1ff1020a60a915da398037bbc7
+        test "$(git hash-object packages/BusinessUI/Sources/BusinessUI/Loom/business.quickreplies.test.loom)" = 18b110c6bbfb9dc130b15634f93525086a2b6895
+        test "$(git hash-object packages/LoomTelegram/Sources/LoomTelegram/Resources/TelegramLibraries.json)" = 2395f7acb33adec8ea50cf879754b19679a6f8fb
+        test "$(git hash-object packages/LoomTelegramAPI/Tests/LoomTelegramAPITests/LoomAppDataTests.swift)" = 432bdc6a234b18568d38b1c8de3b7573ae398b5a
+        [[ -z "${TELEGRAM_ENGINE+x}" && -z "${TELEGRAM_RUST_STANDALONE+x}" && -z "${LOOM_PORTABLE+x}" ]]
+        printf 'HOLD: exact WIP candidate not built or visually reviewed; not qualified.\n' > proof/result.txt
+        cpu_set=$(python3 -c 'import os; s=sorted(os.sched_getaffinity(0)); assert len(s)>=2; print(",".join(map(str,s[:2])))')
+        printf 'CPU_SET=%s\n' "$cpu_set" >> "$GITHUB_ENV"
+        printf 'STAGED_ENGINE=%s\n' "$GITHUB_WORKSPACE/packages/TelegramHost/.build/engine" >> "$GITHUB_ENV"
+        printf 'Archive limit %s, repository budget %s, two CPU cores %s\n' "$MAX_PACKAGE_BYTES" "$CACHE_LIMIT_BYTES" "$cpu_set" | tee proof/budget.txt
+        test -z "$(git status --porcelain --untracked-files=no)"
+        test ! -e packages/TelegramHost/.build; test ! -e packages/BusinessUI/.build
+      env:
+        GH_TOKEN: ${{ github.token }}
+    - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+      with:
+        swift-version: swift-6.4.4-release
+        swift-build: 6.4.4-RELEASE
+    - name: Verify Swift and install documented native prerequisites
+      run: |
+        set -euo pipefail
+        bin="$HOME/swift-6.4.4-RELEASE-ubuntu24.04/usr/bin"
+        test -x "$bin/swift"; test -x "$bin/swiftc"
+        export PATH="$bin:$PATH"; hash -r
+        swift --version | tee proof/swift-version.txt
+        grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)' proof/swift-version.txt
+        printf '%s\n' "$bin" >> "$GITHUB_PATH"
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends ca-certificates curl git python3 python3-pil python3-gi gir1.2-atspi-2.0 at-spi2-core clang-18 lld-18 lld llvm-18 cmake ninja-build meson nasm gperf make perl patch pkg-config gcc g++ libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwebkit2gtk-4.1-dev bubblewrap xdg-dbus-proxy binutils libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev xvfb xauth openbox imagemagick xdotool x11-utils x11-apps mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji tesseract-ocr tesseract-ocr-eng dbus-x11 iproute2
+        rustup toolchain install 1.100.0 --profile minimal
+        rustup toolchain install 1.96.1 --profile minimal
+        rustup default 1.100.0
+        pkg-config --exists 'webkit2gtk-4.1 >= 2.40' gtk+-3.0 javascriptcoregtk-4.1 libsoup-3.0
+        dpkg-query -W -f='${Package} ${Version}\n' | sort > proof/packages.txt
+        rustup toolchain list; df -h; free -h
+    - name: Fetch and verify exact public source dependencies (no private access)
+      run: |
+        set -euo pipefail
+        test "$(git rev-parse HEAD)" = "$APP_REF"
+        git config --global url."https://github.com/".insteadOf 'git@github.com:'
+        paths=(packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr)
+        git submodule update --init --jobs "$JOBS" -- "${paths[@]}"
+        for path in "${paths[@]}"; do
+          test "$(git -C "$path" rev-parse HEAD)" = "$(git ls-tree "$APP_REF" "$path" | awk '{print $3}')"
+        done
+        test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_REF"
+        git clone --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+        # Frozen documented public mirror pin is used, not a moving branch head.
+        git -C submodules/telegram-ios merge-base --is-ancestor "$IOS_PUBLIC_REF" refs/remotes/origin/loom-macos-pin
+        git -C submodules/telegram-ios checkout --detach "$IOS_PUBLIC_REF"
+        ipaths=(third-party/mtproto-engine third-party/td/td)
+        git -C submodules/telegram-ios submodule update --init -- "${ipaths[@]}"
+        for path in "${ipaths[@]}"; do
+          test "$(git -C "submodules/telegram-ios/$path" rev-parse HEAD)" = "$(git -C submodules/telegram-ios ls-tree "$IOS_PUBLIC_REF" "$path" | awk '{print $3}')"
+        done
+        test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_PUBLIC_REF"
+        file=submodules/TelegramCore/Sources/Authorization.swift
+        test "$(git -C submodules/telegram-ios rev-parse HEAD:"$file")" = "$IOS_AUTH_BLOB"
+        test "$(git -C submodules/telegram-ios hash-object "$file")" = "$IOS_AUTH_BLOB"
+        python3 - <<'PY'
+        import re
+        from pathlib import Path
+        r=Path("submodules/telegram-ios/submodules/TelegramCore/Sources/Authorization.swift").read_text()
+        m=re.findall(r"(?m)^[ \t]*(?:public\s+)?enum\s+AuthorizationCodeRequestError\s*\{([^{}]*)\}",r)
+        assert len(m)==1 and "simRefused" not in m[0],"frozen public enum unexpected"
+        auth=Path("packages/AuthUI/Sources/AuthUI/SignInRequests.swift").read_text()
+        assert ".simRefused" not in auth and 'default: return "generic"' in auth[auth.index("private static func requestErrorName"):],"HOLD: expected official app-side compatibility fix is absent"
+        PY
+        git diff --exit-code --ignore-submodules=all HEAD
+        git -C packages/Loom diff --exit-code --ignore-submodules=all HEAD
+        git -C submodules/telegram-ios diff --exit-code --ignore-submodules=all HEAD
+        test -d submodules/telegram-ios/submodules/MTProtoRustEngine/Sources/MTProtoRustEngineMapping
+        { echo "Official app BASE: $BASE_REF ($BASE_TREE)"; echo "Frozen WIP candidate: $APP_REF ($APP_TREE)"; echo "Official Loom: $LOOM_REF"; echo "Private iOS not used: $IOS_PRIVATE_GITLINK"; echo "Documented public iOS substitute: $IOS_PUBLIC_REF"; git rev-parse HEAD^{tree}; git submodule status; git -C submodules/telegram-ios submodule status; swift --version; cargo --version; uname -a; cat /etc/os-release; } > proof/provenance.txt
+        cat proof/provenance.txt
+        sha256sum tools/engine/stage.py tools/engine/files.py tools/engine/Package.swift tools/engine/Patches/engine.patch packages/TelegramHost/build.py packages/TelegramHost/Package.swift packages/TelegramHost/package.json tools/package-app/package.py > proof/source-input.sha256
+        sha256sum docs/loom/screens/app-data.md packages/BusinessUI/Sources/BusinessUI/BusinessPage.swift packages/BusinessUI/Sources/BusinessUI/Loom/business.message.loom packages/BusinessUI/Sources/BusinessUI/Loom/business.message.mock.json packages/BusinessUI/Sources/BusinessUI/Loom/business.message.test.loom packages/BusinessUI/Sources/BusinessUI/Loom/business.quickreplies.test.loom packages/LoomTelegram/Sources/LoomTelegram/Resources/TelegramLibraries.json packages/LoomTelegramAPI/Tests/LoomTelegramAPITests/LoomAppDataTests.swift > proof/candidate-postimages.sha256
+    - name: Stage current official engine
+      timeout-minutes: 35
+      run: |
+        set -euo pipefail
+        taskset -c "$CPU_SET" timeout --kill-after=10s 32m python3 -B tools/engine/stage.py --jobs "$JOBS" "$STAGED_ENGINE" 2>&1 | tee "$RUNNER_TEMP/engine.log"
+        test -f "$STAGED_ENGINE/Package.swift"
+        df -PB1 "$GITHUB_WORKSPACE" "$RUNNER_TEMP" | tee proof/disk-before-native.txt
+        free_bytes=$(df -PB1 "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}')
+        test "$free_bytes" -ge 15000000000
+    - name: Resolve prebuild SwiftPM dependency graph (conditional native helpers not yet present)
+      timeout-minutes: 18
+      run: |
+        set -euo pipefail
+        TELEGRAM_ENGINE="$STAGED_ENGINE" LOOM_HOST_LIBRARY="$GITHUB_WORKSPACE/packages/Loom/Devkit/gpui/target/release" CLIENT_CALLS_LIBRARY="$GITHUB_WORKSPACE/core-xprojects/calls/build/x64/lib" VOICE_OPUS_LIBRARY="$GITHUB_WORKSPACE/core-xprojects/calls/build/x64" taskset -c "$CPU_SET" timeout --kill-after=10s 15m swift package --package-path packages/TelegramHost --scratch-path "$RUNNER_TEMP/candidate-graph" --manifest-cache none show-dependencies --format dot --output-path "$RUNNER_TEMP/candidate-graph.dot" 2>&1 | tee "$RUNNER_TEMP/graph.log"
+        test -s "$RUNNER_TEMP/candidate-graph.dot"
+        test "$(stat -c %s "$RUNNER_TEMP/candidate-graph.dot")" -le 1000000
+        cp "$RUNNER_TEMP/candidate-graph.dot" proof/candidate-graph.dot
+        sha256sum proof/candidate-graph.dot > proof/graph.sha256
+        printf 'Prebuild graph only: conditional helper dependencies may appear after native builds.\n' > proof/graph-scope.txt
+    - name: Build full candidate app and helpers (no bypass or retry)
+      timeout-minutes: 200
+      run: |
+        set -euo pipefail
+        taskset -c "$CPU_SET" timeout --kill-after=20s 195m python3 -B packages/TelegramHost/build.py --engine "$STAGED_ENGINE" --configuration debug --jobs "$JOBS" 2>&1 | tee "$RUNNER_TEMP/build.log"
+        program=$(tail -n1 "$RUNNER_TEMP/build.log")
+        test -x "$program" && test "$(basename "$program")" = Telegram
+        resolved=$(realpath -e "$program")
+        case "$resolved" in "$GITHUB_WORKSPACE"/packages/TelegramHost/.build/*/Telegram) ;; *) echo "Unexpected candidate product path" >&2; exit 1 ;; esac
+        file "$resolved" | grep -Eq 'ELF 64-bit .*x86-64'
+        sha256sum "$resolved" > proof/native-binary.sha256
+        printf 'HOLD: full candidate Linux app built with public iOS substitute; no native route proof.\n' > proof/result.txt
+    - name: Create the official candidate Debug package
+      timeout-minutes: 70
+      run: |
+        set -euo pipefail
+        df -PB1 "$GITHUB_WORKSPACE" "$RUNNER_TEMP" | tee proof/disk-before-package.txt
+        free_bytes=$(df -PB1 "$RUNNER_TEMP" | awk 'NR==2 {print $4}')
+        test "$free_bytes" -ge 3000000000
+        taskset -c "$CPU_SET" timeout --kill-after=20s 67m python3 -B tools/package-app/package.py --tree packages/TelegramHost --configuration debug --jobs "$JOBS" "$RUNNER_TEMP/Telegram-linux-x86_64" 2>&1 | tee "$RUNNER_TEMP/package.log"
+        arc="$RUNNER_TEMP/Telegram-linux-x86_64.tar.gz"
+        test -f "$arc" && test ! -L "$arc"
+        size=$(stat -c %s "$arc")
+        test "$size" -gt 0
+        sha256sum "$arc" | tee proof/package.sha256
+        printf '%s\n' "$size" > proof/package-bytes.txt
+        # Never publish user profiles, accounts, databases or synthetic fixture roots.
+        python3 - "$arc" <<'PY'
+        from pathlib import Path, PurePosixPath
+        import os, re, stat, sys, tarfile
+        arc=Path(sys.argv[1]); root=arc.parent/"Telegram-linux-x86_64"
+        deny={"tdata","postbox","profiles","accounts-metadata","authkey","keychain","cookies","login data","crashpad","secrets","key_data","key_datas",".ssh",".gnupg",".git",".aws",".config",".local",".cache","home"}
+        ext=re.compile(r"(?i)\.(?:db(?:-wal|-shm)?|sqlite(?:3)?(?:-wal|-shm)?|session|keychain(?:-db)?|pem|p12|pfx)$")
+        seen=set(); total=0
+        def accepted(n):
+            p=PurePosixPath(n)
+            return (len(n)<=2048 and not p.is_absolute() and p.parts and p.parts[0]==root.name
+                    and n==p.as_posix() and ".." not in p.parts and "\\" not in n and all(ord(c)>=32 and ord(c)!=127 for c in n)
+                    and not any(part.lower() in deny or re.fullmatch(r"(?i)account-[0-9a-f]{6,}",part) for part in p.parts[1:]) and not ext.search(n))
+        with tarfile.open(arc,"r|gz") as t:
+            for m in t:
+                n=m.name
+                assert accepted(n) and n not in seen and len(seen)<15000,(n,"unsafe/duplicate path/too many members")
+                assert m.isdir() or m.isreg(),(n,"link or special entry")
+                disk=arc.parent/n; st=disk.lstat()
+                assert ((m.isdir() and stat.S_ISDIR(st.st_mode)) or
+                        (m.isreg() and stat.S_ISREG(st.st_mode) and st.st_size==m.size)),(n,"official output disagreement")
+                assert m.size>=0
+                total+=m.size; assert total<6_000_000_000
+                seen.add(n)
+        actual={p.relative_to(arc.parent).as_posix() for p in (root,*root.rglob("*"))}
+        assert seen==actual and {root.name+"/Telegram",root.name+"/Info.plist"}<=seen
+        Path("proof/package-inventory.txt").write_text("\n".join(sorted(seen))+"\n")
+        PY
+        test -x "$RUNNER_TEMP/Telegram-linux-x86_64/Telegram"
+        test "$(git rev-parse HEAD)" = "$APP_REF"
+        sha256sum -c proof/source-input.sha256
+        sha256sum -c proof/candidate-postimages.sha256
+        printf 'HOLD: candidate package built; no native route proof.\n' > proof/result.txt
+
+        git diff --exit-code --ignore-submodules=all HEAD
+        git diff --cached --exit-code --ignore-submodules=all HEAD
+        for sub in packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr submodules/telegram-ios submodules/telegram-ios/third-party/mtproto-engine submodules/telegram-ios/third-party/td/td; do
+          git -C "$sub" diff --exit-code --ignore-submodules=all HEAD
+          git -C "$sub" diff --cached --exit-code --ignore-submodules=all HEAD
+        done
+
+        printf "archive_sha256=%s\n" "$(awk '{print $1}' proof/package.sha256)" >> "$GITHUB_OUTPUT"
+      id: package
+    - name: Recheck aggregate free cache headroom before save
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        if gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" >proof/cache-before-save.json && usage=$(python3 -c 'import json; x=json.load(open("proof/cache-before-save.json"))["active_caches_size_in_bytes"]; assert type(x) is int and x>=0; print(x)'); then
+          size=$(cat proof/package-bytes.txt)
+          if (( size <= MAX_PACKAGE_BYTES && usage + MAX_PACKAGE_BYTES <= CACHE_LIMIT_BYTES )); then
+            echo eligible=true >> "$GITHUB_OUTPUT"
+            echo "Package cache eligible (pre-save estimate only)" >proof/cache-budget.txt
+          else
+            echo "Cache skipped: archive or repository exceeds cap. No deletion." >proof/cache-budget.txt
+          fi
+        else
+          echo "Cache skipped: unverifiable current free capacity." >proof/cache-budget.txt
+        fi
+      id: capacity
+    - name: Preserve bounded candidate package, never restore old cache
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ${{ runner.temp }}/Telegram-linux-x86_64.tar.gz
+        key: business-6777-b4-CANDIDATE-${{ env.APP_REF }}-${{ env.IOS_PUBLIC_REF }}-${{ env.LOOM_REF }}-${{ steps.package.outputs.archive_sha256 }}
+      if: steps.capacity.outputs.eligible == 'true'
+    - name: Direct native Greeting in two appearances (separate real windows, no inputs except Quit)
+      timeout-minutes: 10
+      run: |
+        set -euo pipefail
+        umask 077
+        raw=$(mktemp -d "$RUNNER_TEMP/business-smoke.XXXXXXXX")
+        launcher="$RUNNER_TEMP/Telegram-linux-x86_64/Telegram"
+        proof="$GITHUB_WORKSPACE/proof"
+        cat > "$raw/route.sh" <<'ROUTE'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        raw=$1; proof=$2; launcher=$3; appearance=$4
+        [[ "$appearance" == day || "$appearance" == night ]]
+        openbox > "$raw/wm.log" 2>&1 & wm=$!
+        "$launcher" --root "$raw/root" --sample "$raw/sample" --open business.message "--$appearance" --size 1200x800 > "$raw/app.log" 2>&1 & pid=$!
+        cleanup() { kill "$pid" "$wm" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; wait "$wm" 2>/dev/null || true; }
+        trap cleanup EXIT
+        wid=''
+        for i in $(seq 1 60); do
+          kill -0 "$pid"
+          wid=$(xdotool search --all --onlyvisible --pid "$pid" --name '^Telegram' 2>/dev/null | head -n1 || true)
+          if [[ -n "$wid" ]]; then break; fi
+          sleep 1
+        done
+        test -n "$wid"
+        xdotool windowactivate --sync "$wid"
+        sleep 12
+        kill -0 "$pid"
+        xdotool getwindowgeometry "$wid" > "$proof/greeting-$appearance-window.txt"
+        import -window "$wid" "$proof/greeting-$appearance-native.png"
+        test "$(identify -format "%wx%h" "$proof/greeting-$appearance-native.png")" = 1200x800
+        identify "$proof/greeting-$appearance-native.png" > "$proof/greeting-$appearance-image.txt"
+        tesseract "$proof/greeting-$appearance-native.png" "$proof/greeting-$appearance-ocr" --psm 6 2>/dev/null
+        grep -Ei 'Greeting[[:space:]]+Message' "$proof/greeting-$appearance-ocr.txt"
+        grep -Ei 'Greet customers|Send Greeting Message' "$proof/greeting-$appearance-ocr.txt"
+        grep -F 'OfflineAccountSeed: switched to the offline account' "$raw/app.log" | sed -n '1,8p' > "$proof/offline-seed-$appearance.txt"
+        xdotool key --clearmodifiers ctrl+q
+        for i in $(seq 1 30); do if ! kill -0 "$pid" 2>/dev/null; then break; fi; sleep 1; done
+        if kill -0 "$pid" 2>/dev/null; then exit 1; fi
+        wait "$pid"
+        ROUTE
+        # Separate fresh network namespace, loopback only; drop root before app/display.
+        for appearance in day night; do
+          runroot="$raw/$appearance"
+          mkdir -m700 "$runroot"
+          for p in home root sample home/config home/data home/cache home/runtime; do mkdir -m700 "$runroot/$p"; done
+          cp "$raw/route.sh" "$runroot/route.sh"
+          sudo unshare --net -- bash -c 'set -e; ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1; exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2/home" XDG_CONFIG_HOME="$2/home/config" XDG_DATA_HOME="$2/home/data" XDG_CACHE_HOME="$2/home/cache" XDG_RUNTIME_DIR="$2/home/runtime" LANG=C.UTF-8 LC_ALL=C.UTF-8 XDG_SESSION_TYPE=x11 GPUI_RENDERER=cpu dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24 -nolisten tcp" bash "$2/route.sh" "$2" "$3" "$4" "$5"' bash "$(id -un)" "$runroot" "$proof" "$launcher" "$appearance"
+        done
+        printf 'HOLD: candidate package and two direct native Greeting captures; independent screenshot review, remaining candidate gates, fixture and cost proof pending.\n' > proof/result.txt
+      id: greeting
+      if: '!cancelled() && steps.package.outcome == ''success'''
+    - name: Native Away frames from one real candidate --pages route per appearance (not Settings traversal)
+      run: |
+        set -euo pipefail
+        umask 077
+        proof="$GITHUB_WORKSPACE/proof"
+        launcher="$RUNNER_TEMP/Telegram-linux-x86_64/Telegram"
+        seed=$(mktemp -d "$RUNNER_TEMP/business-away.XXXXXXXX")
+        cat > "$seed/capture" <<'SH'
+        set -euo pipefail
+        raw=$1; proof=$2; launcher=$3; theme=$4
+        openbox >"$raw/wm.log" 2>&1 & wm=$!
+        "$launcher" --root "$raw/root" --sample "$raw/sample" --pages "$raw/away.jsonl" "--$theme" --size 1200x800 >"$raw/app.log" 2>&1 & pid=$!
+        cleanup() { kill "$pid" "$wm" 2>/dev/null || true; wait "$wm" 2>/dev/null || true; }
+        trap cleanup EXIT
+        wid=''
+        for i in $(seq 1 800); do
+          kill -0 "$pid"
+          if [[ -z "$wid" ]]; then wid=$(xdotool search --all --onlyvisible --pid "$pid" --name '^Telegram' 2>/dev/null | head -n1 || true); fi
+          if [[ -n "$wid" ]] && grep -q '^page-opens business.message$' "$raw/app.log"; then break; fi
+          sleep .05
+        done
+        test -n "$wid"; grep -qx 'page-opens business.message' "$raw/app.log"
+        # Capture before OCR: the official survey closes after settling. Missing frames FAIL.
+        for n in $(seq -w 1 50); do
+          kill -0 "$pid" 2>/dev/null || break
+          grep -qx 'page-closed business.message' "$raw/app.log" && break
+          xwd -silent -nobdrs -id "$wid" -out "$raw/frame-$n.xwd" 2>/dev/null || break
+          sleep .09
+        done
+        wait "$pid"
+        grep -qF 'OfflineAccountSeed: switched to the offline account' "$raw/app.log"
+        grep -qx 'page-end' "$raw/app.log"
+        # Reject blank, wrong route, or a stale Greeting page. Keep only the winning sample.
+        for frame in "$raw"/frame-*.xwd; do
+          test -s "$frame" || continue
+          convert "$frame" "$raw/candidate.png"
+          test "$(identify -format '%wx%h' "$raw/candidate.png")" = 1200x800 || continue
+          tesseract "$raw/candidate.png" "$raw/ocr" --psm 6 2>/dev/null
+          if grep -Eiq 'Send Away Message' "$raw/ocr.txt" && grep -Eiq 'Automatically reply with a message' "$raw/ocr.txt" && ! grep -Eiq 'Send Greeting Message' "$raw/ocr.txt"; then
+            cp "$raw/candidate.png" "$proof/away-$theme-native.png"
+            cp "$raw/ocr.txt" "$proof/away-$theme-ocr.txt"
+            printf 'Captured X11 %s while single offline no-click Away route open; app exited 0 after page-end. Not normal Settings input.\n' "$(basename "$frame")" > "$proof/away-$theme-scope.txt"
+            exit 0
+          fi
+        done
+        echo 'No authenticated native Away frame; no screenshot proof.' >&2
+        exit 1
+        SH
+        capture() (
+          set -euo pipefail
+          theme=$1
+          raw=$(mktemp -d "$seed/$theme.XXXXXXXX")
+          for p in home root sample home/config home/data home/cache home/runtime; do mkdir -m700 "$raw/$p"; done
+          printf '%s\n' '{"id":"business.message","state":{"kind":"away"}}' >"$raw/away.jsonl"
+          sudo unshare --net -- bash -c 'set -eu; ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1; exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2/home" XDG_CONFIG_HOME="$2/home/config" XDG_DATA_HOME="$2/home/data" XDG_CACHE_HOME="$2/home/cache" XDG_RUNTIME_DIR="$2/home/runtime" LANG=C.UTF-8 LC_ALL=C.UTF-8 XDG_SESSION_TYPE=x11 GPUI_RENDERER=cpu dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24 -nolisten tcp" timeout --kill-after=5s 110s bash "$3/capture" "$2" "$4" "$5" "$6"' bash "$(id -un)" "$raw" "$seed" "$proof" "$launcher" "$theme"
+        )
+        set +e
+        capture day; day=$?
+        capture night; night=$?
+        set -e
+        printf 'day=%s\nnight=%s\n' "$day" "$night" >"$proof/away-capture-exits.txt"
+        (( day == 0 && night == 0 ))
+      id: away
+      if: '!cancelled() && steps.package.outcome == ''success'''
+      timeout-minutes: 6
+    - name: Independently collect both themes and enforce ORIGINAL strict full-app no-click survey
+      timeout-minutes: 8
+      run: |
+        set -euo pipefail
+        umask 077
+        proof="$GITHUB_WORKSPACE/proof"
+        launcher="$RUNNER_TEMP/Telegram-linux-x86_64/Telegram"
+        survey() (
+          set -euo pipefail
+          appearance=$1
+          raw=$(mktemp -d "$RUNNER_TEMP/business-survey.XXXXXXXX")
+          for p in home root sample home/config home/data home/cache home/runtime; do mkdir -m700 "$raw/$p"; done
+          printf '%s\n' '{"id":"business.message","state":{"kind":"greetings"}}' '{"id":"business.message","state":{"kind":"away"}}' > "$raw/pages.jsonl"
+          # App internally navigates in a real Debug process. This is a document survey,
+          # not the manual Settings boarding traversal or a screenshot of the away page.
+          sudo unshare --net -- bash -c 'set -e; ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1; exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2/home" XDG_CONFIG_HOME="$2/home/config" XDG_DATA_HOME="$2/home/data" XDG_CACHE_HOME="$2/home/cache" XDG_RUNTIME_DIR="$2/home/runtime" LANG=C.UTF-8 LC_ALL=C.UTF-8 XDG_SESSION_TYPE=x11 GPUI_RENDERER=cpu dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24 -nolisten tcp" timeout --kill-after=10s 150s "$3" --root "$2/root" --sample "$2/sample" --pages "$2/pages.jsonl" "--$4" --size 1200x800' bash "$(id -un)" "$raw" "$launcher" "$appearance" > "$raw/survey.log" 2>&1
+          /usr/bin/python3 - "$raw/survey.log" "$proof/survey-$appearance.json" <<'PY'
+        import sys,json
+        from pathlib import Path
+        raw=[x.strip() for x in Path(sys.argv[1]).read_text(errors="replace").splitlines()]
+        seeded=any("OfflineAccountSeed: switched to the offline account" in x for x in raw)
+        rejected=[x for x in raw if x.startswith(("page-refused ","page-error","page-action "))]
+        tagged=[x for x in raw if x.startswith(("page-ready ", "page-opens ", "page-shown ", "page-closed ", "page-end"))]
+        Path(sys.argv[2]+".events").write_text(json.dumps({"offline_seed":seeded,"events":tagged,"rejected":rejected},ensure_ascii=False,indent=2)+"\n")
+        assert seeded, "no offline account evidence"
+        assert len(tagged)==8 and tagged[0].startswith("page-ready ") and tagged[-1].strip()=="page-end", tagged
+        summaries=[]
+        expected=[("Send Greeting Message","Greet customers when they message you the first time or after a period of no activity.","Send Away Message"),("Send Away Message","Automatically reply with a message when you are away.","Send Greeting Message")]
+        for i,(control,detail,opposite) in enumerate(expected):
+            j=1+i*3
+            assert tagged[j]=="page-opens business.message" and tagged[j+1].startswith("page-shown ") and tagged[j+2]=="page-closed business.message", tagged
+            d=json.loads(tagged[j+1].removeprefix("page-shown "))
+            assert d.get("missing")==[] and "business.message" in d.get("answered",[]), d
+            assert "business.quickReplies" in d.get("answered",[]), "candidate quick-reply source unanswered: "+str(d)
+            texts=d.get("texts",[])
+            assert isinstance(texts,list) and all(isinstance(t,str) for t in texts) and d.get("count")==len(texts),d
+            full=" ".join(" ".join(texts).split())
+            assert control in full and detail in full and opposite not in full,full
+            summaries.append({"kind":("greetings","away")[i],"summary":d})
+        Path(sys.argv[2]).write_text(json.dumps({"scope":"candidate routes answered in --pages; not Settings input or an away screenshot","pages":summaries},ensure_ascii=False,indent=2)+"\n")
+        assert not rejected, "Original strict gate: refused, missing action or error: "+str(rejected)
+        PY
+        )
+        set +e
+        survey day
+        day=$?
+        survey night
+        night=$?
+        set -e
+        printf 'day=%d\nnight=%d\n' "$day" "$night" > "$proof/strict-survey-exits.txt"
+        (( day == 0 && night == 0 ))
+      id: survey
+      if: '!cancelled() && steps.package.outcome == ''success'''
+    - name: Verify four native frames and distinct day/night scope
+      run: |
+        set -euo pipefail
+        /usr/bin/python3 - <<'PY'
+        from PIL import Image,ImageStat
+        from pathlib import Path
+        import json
+        p=Path("proof"); medians={}
+        for route in ("greeting","away"):
+            means={}
+            for theme in ("day","night"):
+                path=p/f"{route}-{theme}-native.png"
+                with Image.open(path) as x:
+                    assert x.size==(1200,800)
+                    means[theme]=ImageStat.Stat(x.convert("L").crop((500,60,1170,780))).median[0]
+            assert means["day"]-means["night"] >= 40,(route,means)
+            medians[route]=means
+        (p/"native-theme-check.json").write_text(json.dumps(medians,sort_keys=True)+"\n")
+        PY
+      if: '!cancelled() && steps.greeting.outcome == ''success'' && steps.away.outcome == ''success'''
+    - name: Run candidate host tests using official --test without external network access
+      run: |
+        set -euo pipefail
+        # No network outside loopback for the host's whole test invocation. Prebuilt build/package already present.
+        sudo unshare --net -- bash -c 'set -eu; ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1; exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" CARGO_BUILD_JOBS=2 CMAKE_POLICY_VERSION_MINIMUM=3.5 LANG=C.UTF-8 dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24 -nolisten tcp" taskset -c "$4" timeout --kill-after=20s 45m python3 -B packages/TelegramHost/build.py --engine "$5" --configuration debug --jobs 2 --test' bash "$(id -un)" "$PATH" "$HOME" "$CPU_SET" "$STAGED_ENGINE" 2>&1 | tee "$RUNNER_TEMP/host-tests.log"
+        python3 - <<'PY'
+        import os,re
+        from pathlib import Path
+        s=(Path(os.environ["RUNNER_TEMP"])/"host-tests.log").read_text(errors="replace")
+        assert re.search(r"(?m)Executed [1-9]\d* tests?, with (?:(?:\d+ tests? skipped and )?)0 failures",s),"No positive candidate XCTest summary"
+        Path("proof/host-xctest-summaries.txt").write_text("\n".join(x.strip() for x in s.splitlines() if re.search(r"Executed \d+ tests?, with",x))+"\n")
+        PY
+
+        git diff --exit-code --ignore-submodules=all HEAD
+        git diff --cached --exit-code --ignore-submodules=all HEAD
+        for sub in packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr submodules/telegram-ios submodules/telegram-ios/third-party/mtproto-engine submodules/telegram-ios/third-party/td/td; do
+          git -C "$sub" diff --exit-code --ignore-submodules=all HEAD
+          git -C "$sub" diff --cached --exit-code --ignore-submodules=all HEAD
+        done
+        sha256sum -c proof/source-input.sha256
+        sha256sum -c proof/candidate-postimages.sha256
+      id: hosttests
+      if: '!cancelled() && steps.package.outcome == ''success'''
+      timeout-minutes: 48
+    - name: Record scope only after all required gates pass
+      run: |
+        set -euo pipefail
+        printf '%s\n' 'Exact R4 WIP candidate only: automated route/frame and TelegramHost evidence collected; human native review, separate populated fixture/cost QA and exact fresh B3 counterpart required. No parity, cost, Settings traversal, live data or publication claim.' >proof/result.txt
+    - name: Preserve bounded diagnostics only
+      id: proof_bound
+      if: always()
+      run: |
+        set -euo pipefail
+        mkdir -p proof
+        for log in engine graph build package host-tests; do
+          file="$RUNNER_TEMP/$log.log"
+          if [[ -f "$file" && ! -L "$file" ]]; then tail -c 2000000 "$file" > "proof/$log-tail.log"; fi
+        done
+        test -f proof/result.txt || printf 'HOLD: preflight not complete.\n' > proof/result.txt
+        python3 - <<'PY'
+        from pathlib import Path
+        import stat
+        p=Path('proof')
+        files=list(p.rglob('*'))
+        assert len(files)<100 and all(stat.S_ISREG(x.lstat().st_mode) or stat.S_ISDIR(x.lstat().st_mode) for x in files)
+        # Only explicit diagnostics and bounded, synthetic native captures. No recursive profile or db allowed.
+        allowed={'candidate-changed-paths.tsv','candidate-postimages.sha256','native-theme-check.json','budget.txt','cache-before-save.json','cache-budget.txt','disk-before-native.txt','disk-before-package.txt','graph-scope.txt','graph.sha256','native-binary.sha256','package-bytes.txt','package-inventory.txt','package.sha256','packages.txt','provenance.txt','result.txt','source-input.sha256','candidate-graph.dot','swift-version.txt','strict-survey-exits.txt','away-capture-exits.txt','host-xctest-summaries.txt'}
+        allowed.update(f'{p}-tail.log' for p in ('engine','graph','build','package','host-tests'))
+        for t in ('day','night'):
+            allowed.update({f'greeting-{t}-{x}' for x in ('image.txt','native.png','ocr.txt','window.txt')})
+            allowed.update({f'away-{t}-{x}' for x in ('native.png','ocr.txt','scope.txt')})
+            allowed.update({f'offline-seed-{t}.txt',f'survey-{t}.json.events',f'survey-{t}.json'})
+        assert all(x.is_file() and x.parent==p and x.name in allowed for x in files)
+        assert sum(x.stat().st_size for x in files if x.is_file())<20_000_000
+        PY
+        echo 'eligible=true' >> "$GITHUB_OUTPUT"
+    - name: Upload candidate proof (never a profile or package)
+      if: always() && steps.proof_bound.outputs.eligible == 'true'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: business-6777-b4-candidate-proof
+        path: proof
+        if-no-files-found: error
+        retention-days: 3
