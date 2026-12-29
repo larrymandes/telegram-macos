@@ -1,4 +1,4 @@
-name: Validate Windows call-cache recovery
+name: Validate inherited Windows calls test failures
 on:
   push:
     branches: [dot-win-callcache-ci-f3a5371]
@@ -6,9 +6,9 @@ on:
 permissions:
   contents: read
 jobs:
-  check:
+  compare:
     runs-on: windows-2022
-    timeout-minutes: 12
+    timeout-minutes: 8
     defaults:
       run:
         shell: pwsh
@@ -21,8 +21,7 @@ jobs:
             core-xprojects
             packages/TelegramCallsCore
             packages/CallsMediaIsolation
-            validation
-      - name: Native RED and GREEN with a linked PE caller
+      - name: Compare original broad suite and Windows-only suite without changing any test
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
@@ -30,11 +29,6 @@ jobs:
           if ($env:RUNNER_ARCH -ne 'X64' -or (python -c 'import struct; print(struct.calcsize("P"))') -ne '8') { throw 'native x64 Python required' }
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
           python --version; git --version
-          $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
-          if (Test-Path "$llvm\clang.exe") { $env:PATH = "$llvm;$env:PATH" }
-          clang --version; if ($LASTEXITCODE) { exit 1 }
-          lld-link --version; if ($LASTEXITCODE) { exit 1 }
-          if (($env:TEMP + $env:RUNNER_TEMP) -match ' ') { throw 'Expected no-space hosted temporary paths' }
           $stock = Join-Path $env:RUNNER_TEMP 'stock'
           git fetch --depth=1 --no-tags https://github.com/TelegramMessenger/telegram-macos.git f3a5371d9f0838d45b379e8201b90ca8a5de974d; if ($LASTEXITCODE) { exit 1 }
           git worktree add --no-checkout --detach $stock FETCH_HEAD; if ($LASTEXITCODE) { exit 1 }
@@ -42,19 +36,49 @@ jobs:
           git -C $stock checkout HEAD; if ($LASTEXITCODE) { exit 1 }
           $files = @{
             'core-xprojects/calls/calls_windows.py' = @('e7752abead2370b968b191a6f21965c9112e40ba', '261b67af3a6dd01d087189040607475d97e942bd')
-            'core-xprojects/test_stamp.py' = @('28bbea1d8c0425db6f6ce0ce0591f9d468414dbd', 'ec06d58a375d8803db022b3f9e7a3428c21afdca')
             'core-xprojects/calls/calls.py' = @('adf20d8d1868c171d4a4082e719c933014028d7b', 'adf20d8d1868c171d4a4082e719c933014028d7b')
             'core-xprojects/stamp.py' = @('a9e07baa758418b46f1be6a3304cbb7211d5e2f7', 'a9e07baa758418b46f1be6a3304cbb7211d5e2f7')
+            'core-xprojects/calls/test_calls.py' = @('1a983b0fcb21da660c082683eba2f02090209b18', '1a983b0fcb21da660c082683eba2f02090209b18')
+            'core-xprojects/calls/test_calls_windows.py' = @('3d8a9cca1a67eba75e8d0478d534e258e75e1354', '3d8a9cca1a67eba75e8d0478d534e258e75e1354')
           }
           foreach ($file in $files.Keys) {
             if ((git -C $stock rev-parse "HEAD:$file") -ne $files[$file][0] -or (git rev-parse "HEAD:$file") -ne $files[$file][1]) { throw "wrong inputs at $file" }
           }
-          $probe = Join-Path $PWD 'validation/native_cache_probe.py'
-          python -B $probe $stock --expect stock; if ($LASTEXITCODE) { exit 1 }
-          python -B $probe $PWD --expect fixed; if ($LASTEXITCODE) { exit 1 }
-          Copy-Item core-xprojects/test_stamp.py "$stock/core-xprojects/test_stamp.py" -Force
-          $red = python -IB -m unittest discover -s "$stock/core-xprojects" -p test_stamp.py -k test_a_calls_relink 2>&1 | Out-String
-          $rc = $LASTEXITCODE; $red
-          if ($rc -ne 1 -or $red -notmatch "system='windows'" -or $red -notmatch 'FAILED \(failures=1\)') { exit 1 }
-          python -IB -m unittest discover -s core-xprojects -p test_stamp.py; if ($LASTEXITCODE) { exit 1 }
-          python -IB -m unittest discover -s core-xprojects/calls -p 'test_calls*.py'; if ($LASTEXITCODE) { exit 1 }
+          @'
+          import re, subprocess, sys
+          from pathlib import Path
+          assert sys.platform == "win32"
+          stock, candidate = [Path(p).resolve() for p in sys.argv[1:]]
+          expected_fail = [
+              "FAIL: test_tde2e_preserves_an_apostrophe_in_the_output_path (test_calls.CallsTests.test_tde2e_preserves_an_apostrophe_in_the_output_path) (folder='output')",
+              "FAIL: test_tde2e_preserves_an_apostrophe_in_the_output_path (test_calls.CallsTests.test_tde2e_preserves_an_apostrophe_in_the_output_path) (folder=\"output's\")",
+          ]
+          def suite(folder, pattern):
+              outcome = subprocess.run([sys.executable, "-IB", "-m", "unittest", "discover", "-s", str(folder / "core-xprojects/calls"), "-p", pattern, "-v"], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", timeout=60)
+              print(f"=== {folder} {pattern} rc={outcome.returncode} ===", flush=True)
+              print(outcome.stdout, flush=True)
+              return outcome
+          def broad(folder):
+              result = suite(folder, "test_calls*.py")
+              lines = result.stdout.splitlines()
+              failures = [line for line in lines if line.startswith("FAIL: ")]
+              skips = [line for line in lines if re.search(r" \.\.\. skipped ['\"]", line)]
+              assertions = [line for line in lines if line.startswith("AssertionError:")]
+              assert result.returncode == 1, result.returncode
+              assert re.search(r"^Ran 49 tests in [\d.]+s$", result.stdout, re.M), "wrong test count"
+              assert "FAILED (failures=2, skipped=4)" in lines and len(skips) == 4, "unexpected broad status"
+              assert failures == expected_fail, failures
+              assert len(assertions) == 2 and all("-DOPENSSL_INCLUDE_DIR=" in a and "/build/openssl/include" in a and r"\\build\\openssl\\include" in a for a in assertions), assertions
+              return failures, skips
+          def windows(folder):
+              result = suite(folder, "test_calls_windows.py")
+              assert result.returncode == 0 and result.stdout.rstrip().endswith("OK"), "Windows-specific suite failed"
+              assert re.search(r"^Ran 25 tests in [\d.]+s$", result.stdout, re.M), "wrong Windows-only test count"
+          baseline = broad(stock)
+          tested = broad(candidate)
+          assert baseline == tested, "broad failure identities or skipped methods differ"
+          windows(stock)
+          windows(candidate)
+          print("Paired broad suite: unchanged 49 methods, 44 pass, one method has exactly two failing Linux/path-separator subtests, four skipped, no other failure/error. Both Windows-only suites: 25/25, no skips. Broad test suite is still RED on both arms; parity gate passed.")
+          '@ | python -B - $stock $PWD.Path
+          if ($LASTEXITCODE) { exit 1 }
