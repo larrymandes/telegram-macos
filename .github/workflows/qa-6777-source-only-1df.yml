@@ -1,0 +1,101 @@
+name: "6777 frozen source QA"
+on:
+  push:
+    branches: [dot-6777-source-qa-1df00de7a2c]
+    paths: [.github/workflows/qa-6777-source-only-1df.yml]
+permissions:
+  contents: read
+jobs:
+  exact-source-pair:
+    if: github.repository == 'larrymandes/telegram-macos' && github.repository_id == '1507483899' && github.repository_owner_id == '156687843' && github.ref == 'refs/heads/dot-6777-source-qa-1df00de7a2c' && github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Record requested revision
+        shell: bash
+        run: |
+          mkdir -m 700 "${RUNNER_TEMP}/qa6777-evidence"
+          printf '%s\n' "$GITHUB_REPOSITORY" "$GITHUB_REF" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "${RUNNER_TEMP}/qa6777-evidence/run-identity.txt"
+      - name: Checkout only the frozen QA child
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          submodules: false
+          lfs: false
+          persist-credentials: false
+      - name: Compare stock and candidate without a native app or account
+        shell: bash
+        run: |
+          set +e
+          timeout --signal=TERM --kill-after=20s 37m bash qa/6777/run.sh "${RUNNER_TEMP}/qa6777-work" "${RUNNER_TEMP}/qa6777-evidence"
+          rc=$?
+          printf '%s\n' "$rc" > "${RUNNER_TEMP}/qa6777-evidence/driver.exit"
+          exit "$rc"
+      - name: Seal bounded evidence without source or account directories
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, stat
+          from pathlib import Path
+          temp = Path(os.environ["RUNNER_TEMP"])
+          src, out = temp / "qa6777-evidence", temp / "qa6777-artifact"
+          out.mkdir(mode=0o700)
+          try:
+              if not src.is_dir() or src.is_symlink():
+                  raise ValueError("evidence directory missing or linked")
+              allowed = set(("run-identity.txt driver.exit overall.exit workflow.log qa-child-changes.txt "
+                             "payload.sha256 pins.json candidate-changed-paths.tsv blob-check.txt rust-install.log "
+                             "cargo-fetch.log cargo-build.log runner.sha256").split())
+              allowed.update("rust/" + f for f in ("integrity.json", "rustc-vV.txt", "cargo-vV.txt",
+                                                     "rustc-binary.sha256", "cargo-binary.sha256"))
+              for label in ("before-suite", "after-suite", "comparison", "post-check"):
+                  allowed.update([label + ".log", label + ".pipeline-exits"])
+              allowed.add("comparison.json")
+              suites = sorted("business." + n + ".test.loom" for n in
+                              "chatbot hours.day hours intro linkname links location message quickreplies quickreplyname timezones".split())
+              labels = [f"{i:02d}-{Path(n).stem}" for i, n in enumerate(suites)] + ["package-check"]
+              for side in ("before", "after"):
+                  allowed.update([f"profile-{side}.sha256", f"app-{side}-input-git-blobs.txt"])
+                  allowed.update(side + "/" + f for f in
+                                 ("summary.json", "declarations.json", "invocation.json", "run-tests.exit"))
+                  allowed.update(side + "/" + label + suffix for label in labels
+                                 for suffix in (".command.json", ".stdout", ".stderr", ".exit"))
+              entries, total, nodes = [], 0, 0
+              for path in sorted(src.rglob("*")):
+                  nodes += 1
+                  s = path.lstat()
+                  if nodes > 512 or stat.S_ISLNK(s.st_mode):
+                      raise ValueError("evidence entry limit or linked path")
+                  rel = path.relative_to(src).as_posix()
+                  if stat.S_ISDIR(s.st_mode):
+                      if rel not in ("rust", "before", "after"):
+                          raise ValueError("unexpected evidence directory; refused to publish")
+                      continue
+                  if rel not in allowed:
+                      raise ValueError("unexpected evidence file; refused to publish")
+                  if not stat.S_ISREG(s.st_mode) or s.st_nlink != 1:
+                      raise ValueError("unexpected evidence file type")
+                  total += s.st_size
+                  if s.st_size > 32*1024**2 or total > 160*1024**2:
+                      raise ValueError("evidence size limit exceeded")
+                  with path.open("rb") as f:
+                      entries.append([str(path.relative_to(src)), s.st_size, hashlib.file_digest(f, "sha256").hexdigest()])
+              if not entries:
+                  raise ValueError("no diagnostic files available")
+              # Only the dedicated evidence tree is uploaded, with all files intact.
+              (out / "inventory.json").write_text(json.dumps(entries, indent=2) + "\n")
+              src.rename(out / "proof")
+          except (OSError, ValueError) as e:
+              (out / "INCOMPLETE.txt").write_text("Unsafe or incomplete evidence: " + str(e)[:320] + "\n")
+              raise
+          PY
+      - name: Preserve diagnostics on green or red
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa6777-${{ github.run_id }}-${{ github.run_attempt }}-source-only
+          path: ${{ runner.temp }}/qa6777-artifact/
+          if-no-files-found: error
+          retention-days: 7

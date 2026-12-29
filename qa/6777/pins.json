@@ -1,0 +1,32 @@
+{
+  "afterBlobs": {
+    "docs/loom/screens/app-data.md": "2ba0b83abba2be02a4aa58db38b53b649f515ce9",
+    "packages/BusinessUI/Sources/BusinessUI/BusinessPage.swift": "d352b45efe5f58c2c4cbe2de5797d8b4005ee2cc",
+    "packages/BusinessUI/Sources/BusinessUI/Loom/business.message.loom": "4f5cc022fb473b1c716925dfc2dd6e23b322b7be",
+    "packages/BusinessUI/Sources/BusinessUI/Loom/business.message.mock.json": "dbf6e0632722311aaef2c304aa622410c702835d",
+    "packages/BusinessUI/Sources/BusinessUI/Loom/business.message.test.loom": "22f8b9e9a3e3f70669e33d8b2bf2bd34f59249ab",
+    "packages/BusinessUI/Sources/BusinessUI/Loom/business.quickreplies.test.loom": "e2c146dbfe508c4ea99ad11eb9d5fd8b6ad985ae",
+    "packages/LoomTelegram/Sources/LoomTelegram/Resources/TelegramLibraries.json": "187092514267e6bd45538d4822c43c6f35b9ceea",
+    "packages/LoomTelegramAPI/Tests/LoomTelegramAPITests/LoomAppDataTests.swift": "432bdc6a234b18568d38b1c8de3b7573ae398b5a"
+  },
+  "afterTree": "06ce0a191b9bbf34b0febdc643c67088d220de26",
+  "baseR4": "76d585a9e84d933e784d829a378757748ffca343",
+  "before": "1df00de7a2cfe342962b976e240c658ab19b4d46",
+  "beforeBlobs": {
+    "docs/loom/screens/app-data.md": "ef4d480a7759389b98a55d307674df7d796067f0",
+    "packages/BusinessUI/Sources/BusinessUI/BusinessPage.swift": "eabcd2d9658053ba68cf2cd62f59dff962aa5369",
+    "packages/BusinessUI/Sources/BusinessUI/Loom/business.message.loom": "007b7c3967130d581efe0ffbafa73ee6f011a008",
+    "packages/BusinessUI/Sources/BusinessUI/Loom/business.message.mock.json": "af586b64848cea8707852635434e1b096f51ab6e",
+    "packages/BusinessUI/Sources/BusinessUI/Loom/business.message.test.loom": "a3f22d8b3f3dbafec722d4bd76aaf7d5a2861eec",
+    "packages/BusinessUI/Sources/BusinessUI/Loom/business.quickreplies.test.loom": "fac9ddcb00d68e7b772960132b0ab47d6e345237",
+    "packages/LoomTelegram/Sources/LoomTelegram/Resources/TelegramLibraries.json": "d476790a2d419bcddb2b15f62b139861a39b3d46",
+    "packages/LoomTelegramAPI/Tests/LoomTelegramAPITests/LoomAppDataTests.swift": "14dd5cb24425c04fc00249281b722cf3ca3f472a"
+  },
+  "beforeTree": "0476cb25edf1f42f257e0a9719a93ef4e3966a1f",
+  "iosGitlink": "3424044f5e30f889be71d1c5f54e7dd8f7614a12",
+  "loom": "81bf6cf9dd04e15a1b6cdd3bc814b3ff4fdeeea4",
+  "loomTree": "b47d66b81047fe2ef1feeec257266a3d402c16ad",
+  "patchBytes": 57215,
+  "patchSha256": "8bda3ad7048b07f2b1e9c7501885ebb68517128d6dc22855d501780d6cdd27fc",
+  "r4": "0d37eacf1725137743dda29826aa4c390cd945b1"
+}
