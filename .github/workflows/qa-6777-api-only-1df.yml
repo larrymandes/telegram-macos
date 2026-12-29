@@ -1,0 +1,83 @@
+# PRIVATE INERT DRAFT. No dispatch or write has occurred.
+name: "6777 frozen standalone API pair"
+on:
+  push:
+    branches: [dot-6777-api-qa-1df00de7a2c]
+    paths: [.github/workflows/qa-6777-api-only-1df.yml]
+permissions:
+  contents: read
+jobs:
+  api-pair:
+    if: github.repository == 'larrymandes/telegram-macos' && github.repository_id == '1507483899' && github.repository_owner_id == '156687843' && github.ref == 'refs/heads/dot-6777-api-qa-1df00de7a2c' && github.run_attempt == 1 && github.event.repository.private == false && github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Record identity on standard public runner
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 && "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          mkdir -m700 "$RUNNER_TEMP/qa-api-evidence"
+          date +%s > "$RUNNER_TEMP/qa-api-evidence/run-start.txt"
+          printf '%s\n' "$GITHUB_REPOSITORY" "$GITHUB_REF" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/qa-api-evidence/run-identity.txt"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          submodules: false
+          lfs: false
+          persist-credentials: false
+      - name: Fail closed unless exact QA-only child and payload
+        id: preflight
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd qa/6777-api-pair
+          printf 'f63487a4b00e5c2129514d78693a28291c548fcdcb6aec07207eceec6ca9cd79  SHA256SUMS\n' | sha256sum -c -
+          sha256sum -c SHA256SUMS
+          bash preflight.sh "$RUNNER_TEMP/qa-api-evidence"
+      - name: Install Ubuntu signed toolchain prerequisites
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          # Standard fresh Ubuntu 24.04 runner; no paid/private runner or cache.
+          timeout --kill-after=20s 9m sudo bash -c 'set -e; apt-get update -qq; apt-get install -y --no-install-recommends ca-certificates curl binutils git gnupg2 libc6-dev libcurl4-openssl-dev libedit2 libgcc-13-dev libncurses-dev libpython3-dev libsqlite3-0 libstdc++-13-dev libxml2-dev libz3-dev pkg-config tzdata zip unzip zlib1g-dev clang-18 lld-18 lld libfontconfig-dev libfreetype-dev iproute2 bubblewrap python3'
+      - name: Fetch exact public app and Loom; authenticate official Swift and Rust archives
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          ev="$RUNNER_TEMP/qa-api-evidence"
+          set +e
+          timeout --kill-after=20s 16m bash qa/6777-api-pair/prepare.sh "$RUNNER_TEMP/qa-api-work" "$ev" 2>&1 | tee "$ev/prepare.log"
+          st=("${PIPESTATUS[@]}")
+          set -e
+          printf '%s\n' "${st[@]}" > "$ev/prepare.exits"
+          test "${st[0]}" = 0 && test "${st[1]}" = 0
+      - name: One exact Rust bridge and two scoped Swift XCTest passes (offline, cold then incremental)
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          dir="$RUNNER_TEMP/qa-api-work"; ev="$RUNNER_TEMP/qa-api-evidence"; payload="$GITHUB_WORKSPACE/qa/6777-api-pair/run-pair.sh"
+          start=$(cat "$ev/run-start.txt"); [[ "$start" =~ ^[0-9]+$ ]]
+          # Reserve at least six minutes out of the 90-minute job for evidence;
+          # limit the offline phase to <=66 minutes, less if setup ran long.
+          remaining=$(( start + 84*60 - $(date +%s) )); (( remaining <= 3960 )) || remaining=3960
+          (( remaining >= 180 )) || { echo "HOLD: setup consumed test budget"; exit 1; }
+          set +e
+          sudo unshare --net -- bash -c 'set -eu; ip link set lo up; test "$(ip -o link show | wc -l)" = 1; exec runuser -u "$1" -- env -i HOME="$2/home" PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 timeout --kill-after=25s "${5}s" bash "$3" "$2" "$4"' bash "$(id -un)" "$dir" "$payload" "$ev" "$remaining"
+          rc=$?
+          set -e
+          printf '%s\n' "$rc" > "$ev/outer.exit"
+          exit "$rc"
+      - name: Seal allowlisted bounded proof (never build products or profiles)
+        if: always() && steps.preflight.outcome == 'success'
+        shell: bash
+        run: python3 qa/6777-api-pair/seal.py "$RUNNER_TEMP/qa-api-evidence" "$RUNNER_TEMP/qa-api-artifact"
+      - name: Upload diagnostics
+        if: always() && steps.preflight.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa6777-api-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qa-api-artifact/
+          if-no-files-found: error
+          retention-days: 7
