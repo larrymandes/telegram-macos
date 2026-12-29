@@ -1,0 +1,83 @@
+{
+  "afterBlobs": {
+    "docs/loom/screens/app-data.md": "2ba0b83abba2be02a4aa58db38b53b649f515ce9",
+    "packages/BusinessUI/Sources/BusinessUI/BusinessPage.swift": "d352b45efe5f58c2c4cbe2de5797d8b4005ee2cc",
+    "packages/BusinessUI/Sources/BusinessUI/Loom/business.message.loom": "4f5cc022fb473b1c716925dfc2dd6e23b322b7be",
+    "packages/BusinessUI/Sources/BusinessUI/Loom/business.message.mock.json": "dbf6e0632722311aaef2c304aa622410c702835d",
+    "packages/BusinessUI/Sources/BusinessUI/Loom/business.message.test.loom": "22f8b9e9a3e3f70669e33d8b2bf2bd34f59249ab",
+    "packages/BusinessUI/Sources/BusinessUI/Loom/business.quickreplies.test.loom": "e2c146dbfe508c4ea99ad11eb9d5fd8b6ad985ae",
+    "packages/LoomTelegram/Sources/LoomTelegram/Resources/TelegramLibraries.json": "187092514267e6bd45538d4822c43c6f35b9ceea",
+    "packages/LoomTelegramAPI/Tests/LoomTelegramAPITests/LoomAppDataTests.swift": "432bdc6a234b18568d38b1c8de3b7573ae398b5a"
+  },
+  "afterTree": "06ce0a191b9bbf34b0febdc643c67088d220de26",
+  "appInputs": {
+    ".gitmodules": "11a6c352ec4c6871e303256978ac070726decedb",
+    "Telegram-Mac/en.lproj/Localizable.strings": "4f0924ee9bba18e032b344e20284755691c7f830",
+    "packages/AuthUI/Sources/AuthUI/SignInRequests.swift": "c2ca6bd4e58898d25261f834f2520f92fda5c4a4",
+    "packages/TelegramHelpers/Sources/TelegramHelpers/OfflineAccountSeed.swift": "9d2d6391cf3821e9a911a345b50735093b45ef7e",
+    "packages/TelegramHost/Package.swift": "8ba3601ea0c0ad71e97bc8cd12ed3d4cb5e9b821",
+    "packages/TelegramHost/README.md": "9fe2ccc3bb4bbb39f0ca3e3ebefeaaa51cb896e0",
+    "packages/TelegramHost/Sources/TelegramDesktop/main.swift": "3f513d702834b5d67f216139808541834a2f3d86",
+    "packages/TelegramHost/Sources/TelegramStart/StartPages.swift": "49dbdd25559bd97f7c0b137c04ea0001f840d5c7",
+    "packages/TelegramHost/build.py": "df856c975b4c2571444f015b2d73d68fd6ea0ea7",
+    "packages/TelegramHost/linked.py": "5bc2cca7b22fdc2299fa4b93937cb898ab33d7bc",
+    "packages/TelegramHost/package.json": "da8a28578b94d39d47433912d24f5c5bfcb7d6d6",
+    "tools/engine/Package.swift": "48e84dc7776366cc13c5983faee9b7f4f043677f",
+    "tools/engine/Patches/engine.patch": "d2547b20789a9899bb2de244d4a5cf229f8cefd0",
+    "tools/engine/README.md": "8aa4ae9a33b35cab84cf1ba57a2d631d921a9ba8",
+    "tools/engine/files.py": "9317de953d9532881aef27875a886b6894c3f714",
+    "tools/engine/stage.py": "232680d03462ebb476fd793569fad70283df6af3",
+    "tools/package-app/package.py": "1a378abfcaae06298ccf1e955a322fe7043387c6"
+  },
+  "baseR4": "76d585a9e84d933e784d829a378757748ffca343",
+  "before": "1df00de7a2cfe342962b976e240c658ab19b4d46",
+  "beforeBlobs": {
+    "docs/loom/screens/app-data.md": "ef4d480a7759389b98a55d307674df7d796067f0",
+    "packages/BusinessUI/Sources/BusinessUI/BusinessPage.swift": "eabcd2d9658053ba68cf2cd62f59dff962aa5369",
+    "packages/BusinessUI/Sources/BusinessUI/Loom/business.message.loom": "007b7c3967130d581efe0ffbafa73ee6f011a008",
+    "packages/BusinessUI/Sources/BusinessUI/Loom/business.message.mock.json": "af586b64848cea8707852635434e1b096f51ab6e",
+    "packages/BusinessUI/Sources/BusinessUI/Loom/business.message.test.loom": "a3f22d8b3f3dbafec722d4bd76aaf7d5a2861eec",
+    "packages/BusinessUI/Sources/BusinessUI/Loom/business.quickreplies.test.loom": "fac9ddcb00d68e7b772960132b0ab47d6e345237",
+    "packages/LoomTelegram/Sources/LoomTelegram/Resources/TelegramLibraries.json": "d476790a2d419bcddb2b15f62b139861a39b3d46",
+    "packages/LoomTelegramAPI/Tests/LoomTelegramAPITests/LoomAppDataTests.swift": "14dd5cb24425c04fc00249281b722cf3ca3f472a"
+  },
+  "beforeTree": "0476cb25edf1f42f257e0a9719a93ef4e3966a1f",
+  "fullGitlinks": {
+    "packages/Loom": "81bf6cf9dd04e15a1b6cdd3bc814b3ff4fdeeea4",
+    "submodules/Sparkle": "312a647fe6ef186766dfaecd8e662033458c7018",
+    "submodules/libprisma": "eabb8296cc65a83929d733afe6265f13da5f6b41",
+    "submodules/nova": "3401c7eb7bc228abc7bf28b555b790f35a01ec7a",
+    "submodules/telegram-ios": "3424044f5e30f889be71d1c5f54e7dd8f7614a12",
+    "submodules/tg_owt": "cb21243c395c3dc28642c19fb7e8d8fd6f01acae",
+    "submodules/tgcalls": "910cd523eda3a51a5e46c30f05106fe9d107b415",
+    "submodules/tinyasr": "d3834d1ef2eaee087522bed93b2a01e93cf98518",
+    "submodules/tlottie": "92df98dc209bc39b1e567ec74a8c86a0af5239de",
+    "third-party/twidget": "0896b25387ca1a273e45a3ac86fa6c38ec2c1fc0",
+    "third-party/widget-sandbox": "db919c1c0c4f1cb292eba3af17740a08448ada25",
+    "tools/agent-harness": "28f4c12ce769e84a6045f62d198388edc10147b9"
+  },
+  "generatorCompanion": "bcaf9f498aacfced55b32713e4237bf616630eff",
+  "generatorParent": "8947c9971fd4c494aaa6b864a637ed14a07d5a4a",
+  "iosGitlink": "3424044f5e30f889be71d1c5f54e7dd8f7614a12",
+  "iosNestedLinks": {
+    "third-party/mtproto-engine": "21baadcd1cf22e088d8310c0d86767efb5abff77",
+    "third-party/td/td": "e894536b2f46caad93f997448d2daff9431b19dd"
+  },
+  "iosPublicMirror": "8db26a48fea62d9f5cff6fd73783f1e74fdf487c",
+  "iosPublicTree": "cc8aff52b1c140e775225a8602d942bdfe5a7609",
+  "loom": "81bf6cf9dd04e15a1b6cdd3bc814b3ff4fdeeea4",
+  "loomTree": "b47d66b81047fe2ef1feeec257266a3d402c16ad",
+  "patchBytes": 57215,
+  "patchSha256": "8bda3ad7048b07f2b1e9c7501885ebb68517128d6dc22855d501780d6cdd27fc",
+  "publicAuth": "2864a9417aeddd7289b6fd987eb77bad78b62a50",
+  "r4": "0d37eacf1725137743dda29826aa4c390cd945b1",
+  "requiredPublicSubs": [
+    "packages/Loom",
+    "third-party/widget-sandbox",
+    "submodules/tlottie",
+    "submodules/tg_owt",
+    "submodules/tgcalls",
+    "submodules/libprisma",
+    "submodules/tinyasr"
+  ]
+}

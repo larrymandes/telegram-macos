@@ -1,0 +1,173 @@
+# Frozen stock-only sentinel; no candidate, rerun, cache or native-package artifact.
+name: "6777 frozen native stock sentinel r2"
+on:
+  push:
+    branches: [dot-6777-native-stock-qa-1df00de7a2c-r2]
+    paths: [.github/workflows/qa-6777-native-stock-1df-r2.yml]
+permissions:
+  contents: read
+jobs:
+  stock-sentinel:
+    if: github.repository == 'larrymandes/telegram-macos' && github.repository_id == '1507483899' && github.repository_owner_id == '156687843' && github.ref == 'refs/heads/dot-6777-native-stock-qa-1df00de7a2c-r2' && github.event_name == 'push' && github.event.repository.private == false && github.event.created == true && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_HTTP_LOW_SPEED_LIMIT: '1'
+      GIT_HTTP_LOW_SPEED_TIME: '60'
+    steps:
+      - name: Confirm first branch creation and standard public hosted runner
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 && "$RUNNER_ENVIRONMENT" == github-hosted && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          . /etc/os-release
+          [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]]
+          mkdir -m700 "$RUNNER_TEMP/qa6777-native-evidence"
+          ev="$RUNNER_TEMP/qa6777-native-evidence"
+          date +%s > "$RUNNER_TEMP/qa6777-native-start"
+          printf '%s\n' qa-child-checkout >"$ev/phase.txt"
+          python3 -I - "$ev" <<'PY'
+          import json,os,platform,sys
+          from pathlib import Path
+          ev=Path(sys.argv[1]); e=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          assert e["created"] is True and e["deleted"] is False and e["forced"] is False
+          assert e["before"]=="0"*40 and e["after"]==os.environ["GITHUB_SHA"]
+          assert e["repository"]["private"] is False and e["repository"]["id"]==1507483899 and e["repository"]["owner"]["id"]==156687843
+          ks=("GITHUB_REPOSITORY","GITHUB_REF","GITHUB_SHA","GITHUB_RUN_ID","GITHUB_RUN_ATTEMPT","RUNNER_OS","RUNNER_ARCH","RUNNER_ENVIRONMENT","ImageOS","ImageVersion")
+          d={k:os.environ.get(k,"") for k in ks}
+          d.update(base="1df00de7a2cfe342962b976e240c658ab19b4d46",tree="0476cb25edf1f42f257e0a9719a93ef4e3966a1f",loom="81bf6cf9dd04e15a1b6cdd3bc814b3ff4fdeeea4",publicIOS="8db26a48fea62d9f5cff6fd73783f1e74fdf487c",publicIOSTree="cc8aff52b1c140e775225a8602d942bdfe5a7609",privateIOSAccess=False,kernel=platform.release(),swift="6.4.4-RELEASE",jobs=2,side="before",broadSuite="not run at this pin")
+          (ev/"run-identity.json").write_text(json.dumps(d,indent=2,sort_keys=True)+"\n")
+          PY
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 12
+        with:
+          ref: ${{ github.sha }}
+          path: qa-child
+          fetch-depth: 2
+          sparse-checkout: |
+            .github/workflows
+            qa/6777-native-stock
+          submodules: false
+          lfs: false
+          persist-credentials: false
+      - name: Verify sole upstream parent, exact additions and independently approved payload
+        id: preflight
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd "$GITHUB_WORKSPACE/qa-child"
+          p=qa/6777-native-stock
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = 1df00de7a2cfe342962b976e240c658ab19b4d46
+          test "$(git rev-parse HEAD^1^{tree})" = 0476cb25edf1f42f257e0a9719a93ef4e3966a1f
+          test -z "$(git status --porcelain --untracked-files=all --ignore-submodules=all)"
+          ( cd "$p"; printf '%s\n' '52cddd7319641ff8cc9be540626768b34bfa120a0e334e0cd197238cfadc9a9b  SHA256SUMS' | sha256sum --strict -c -; sha256sum --strict -c SHA256SUMS )
+          python3 -I - "$RUNNER_TEMP/qa6777-native-evidence" <<'PY'
+          import hashlib,os,re,stat,subprocess,sys
+          from pathlib import Path
+          q=Path("qa/6777-native-stock"); ev=Path(sys.argv[1])
+          def git(*args):return subprocess.check_output(["git",*args])
+          exp={str(q/"SHA256SUMS")}
+          for row in (q/"SHA256SUMS").read_text().splitlines():
+              dig,name=row.split("  ",1); assert re.fullmatch(r"[a-f0-9]{64}",dig) and re.fullmatch(r"(?:payload|recipe)/[A-Za-z0-9._-]+",name)
+              f=q/name; assert f.resolve(strict=True)==Path.cwd()/f and stat.S_ISREG(f.lstat().st_mode) and hashlib.sha256(f.read_bytes()).hexdigest()==dig
+              assert str(f) not in exp; exp.add(str(f))
+          assert {str(f) for f in q.rglob("*") if not f.is_dir()}==exp
+          exp.add(".github/workflows/qa-6777-native-stock-1df-r2.yml")
+          diff=git("diff","--name-status","-z","--no-renames","HEAD^1","HEAD").decode().split("\x00")
+          assert diff.pop()=="" and len(diff)==2*len(exp) and set(diff[::2])=={"A"} and set(diff[1::2])==exp
+          lines=[]
+          for p in sorted(exp):
+              row=git("ls-tree","HEAD","--",p).decode().strip(); assert row.startswith("100644 blob ")
+              body=Path(p).read_bytes(); assert row.split()[2]==hashlib.sha1(b"blob "+str(len(body)).encode()+b"\x00"+body).hexdigest()
+              lines.append(row)
+          (ev/"qa-child-changes.txt").write_text("\n".join(lines)+"\n")
+          (ev/"phase.txt").write_text("stock-checkout\n")
+          PY
+          python3 -B "$p/recipe/test_controls.py" "$p/payload"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 12
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: 1df00de7a2cfe342962b976e240c658ab19b4d46
+          path: app
+          fetch-depth: 1
+          submodules: false
+          lfs: false
+          persist-credentials: false
+      - name: Mark toolchain phase
+        run: printf '%s\n' toolchain >"$RUNNER_TEMP/qa6777-native-evidence/phase.txt"
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        timeout-minutes: 15
+        with: {swift-version: swift-6.4.4-release, swift-build: 6.4.4-RELEASE}
+      - name: Install official build prerequisites
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          qa="$GITHUB_WORKSPACE/qa-child/qa/6777-native-stock/recipe"
+          timeout -k 15s 14m bash "$qa/bootstrap.sh"
+          python3 -I - "$RUNNER_TEMP/qa6777-native-evidence" <<'PY'
+          import hashlib,json,os,subprocess,sys
+          from pathlib import Path
+          ev=Path(sys.argv[1]); bin=Path.home()/"swift-6.4.4-RELEASE-ubuntu24.04/usr/bin"
+          def sha(f):
+              with f.open("rb") as h:return hashlib.file_digest(h,"sha256").hexdigest()
+          def cmd(*a):return subprocess.check_output(a,text=True).strip()
+          d={"swift":cmd(bin/"swift","--version"),"rustc":cmd("rustc","--version"),"cargo":cmd("cargo","--version"),"swift_sha256":sha(bin/"swift"),"swiftc_sha256":sha(bin/"swiftc")}
+          assert d["swift"].splitlines()[0]=="Swift version 6.4.4 (swift-6.4.4-RELEASE)" and d["rustc"].startswith("rustc 1.100.0 ")
+          (ev/"toolchain.json").write_text(json.dumps(d,indent=2,sort_keys=True)+"\n")
+          PY
+      - name: Initialize explicitly selected public dependencies at reviewed pins
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          printf '%s\n' public-dependencies >"$RUNNER_TEMP/qa6777-native-evidence/phase.txt"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          timeout -k 15s 24m bash "$GITHUB_WORKSPACE/qa-child/qa/6777-native-stock/recipe/public_sources.sh" "$GITHUB_WORKSPACE/app"
+      - name: Official full stock app plus separate exact target link and resource stage
+        timeout-minutes: 290
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          ev="$RUNNER_TEMP/qa6777-native-evidence"; q="$GITHUB_WORKSPACE/qa-child/qa/6777-native-stock"
+          printf '%s\n' native-compile >"$ev/phase.txt"
+          mkdir -m700 "$ev/build"
+          start=$(cat "$RUNNER_TEMP/qa6777-native-start"); [[ "$start" =~ ^[0-9]+$ ]]
+          remaining=$(( start + 325*60 - $(date +%s) )); (( remaining <= 17280 )) || remaining=17280
+          (( remaining >= 3600 )) || { echo "HOLD: setup consumed build budget"; exit 1; }
+          timeout -k 25s "${remaining}s" bash "$q/recipe/build_only.sh" "$GITHUB_WORKSPACE/app" "$q/payload" "$ev/build"
+      - name: Same live immutable products, single offline stock sentinel
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          ev="$RUNNER_TEMP/qa6777-native-evidence"; q="$GITHUB_WORKSPACE/qa-child/qa/6777-native-stock"
+          printf '%s\n' native-admission >"$ev/phase.txt"
+          mkdir -m700 "$ev/native"
+          python3 -B "$q/recipe/steward.py" "$GITHUB_WORKSPACE/app" "$q/payload" "$ev/build" "$ev/native"
+          printf '%s\n' native-sentinel-complete >"$ev/phase.txt"
+      - name: Seal bounded proof or failure phase
+        id: seal
+        if: always() && steps.preflight.outcome == 'success'
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          mkdir -m700 "$RUNNER_TEMP/qa6777-native-artifact"
+          python3 -I "$GITHUB_WORKSPACE/qa-child/qa/6777-native-stock/recipe/seal.py" "$RUNNER_TEMP/qa6777-native-evidence" "$RUNNER_TEMP/qa6777-native-artifact"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.seal.outcome == 'success'
+        timeout-minutes: 4
+        with:
+          name: qa6777-native-stock-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/qa6777-native-artifact/
+          if-no-files-found: error
+          retention-days: 1
