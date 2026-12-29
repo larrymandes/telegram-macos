@@ -1,0 +1,60 @@
+name: Validate Windows call-cache recovery
+on:
+  push:
+    branches: [dot-win-callcache-ci-f3a5371]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            core-xprojects
+            packages/TelegramCallsCore
+            packages/CallsMediaIsolation
+            validation
+      - name: Native RED and GREEN with a linked PE caller
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:PYTHONUTF8 = '1'
+          if ($env:RUNNER_ARCH -ne 'X64' -or (python -c 'import struct; print(struct.calcsize("P"))') -ne '8') { throw 'native x64 Python required' }
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
+          python --version; git --version
+          $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
+          if (Test-Path "$llvm\clang.exe") { $env:PATH = "$llvm;$env:PATH" }
+          clang --version; if ($LASTEXITCODE) { exit 1 }
+          lld-link --version; if ($LASTEXITCODE) { exit 1 }
+          if (($env:TEMP + $env:RUNNER_TEMP) -match ' ') { throw 'Expected no-space hosted temporary paths' }
+          $stock = Join-Path $env:RUNNER_TEMP 'stock'
+          git fetch --depth=1 --no-tags https://github.com/TelegramMessenger/telegram-macos.git f3a5371d9f0838d45b379e8201b90ca8a5de974d; if ($LASTEXITCODE) { exit 1 }
+          git worktree add --no-checkout --detach $stock FETCH_HEAD; if ($LASTEXITCODE) { exit 1 }
+          git -C $stock sparse-checkout set core-xprojects packages/TelegramCallsCore packages/CallsMediaIsolation; if ($LASTEXITCODE) { exit 1 }
+          git -C $stock checkout HEAD; if ($LASTEXITCODE) { exit 1 }
+          $files = @{
+            'core-xprojects/calls/calls_windows.py' = @('e7752abead2370b968b191a6f21965c9112e40ba', '261b67af3a6dd01d087189040607475d97e942bd')
+            'core-xprojects/test_stamp.py' = @('28bbea1d8c0425db6f6ce0ce0591f9d468414dbd', 'ec06d58a375d8803db022b3f9e7a3428c21afdca')
+            'core-xprojects/calls/calls.py' = @('adf20d8d1868c171d4a4082e719c933014028d7b', 'adf20d8d1868c171d4a4082e719c933014028d7b')
+            'core-xprojects/stamp.py' = @('a9e07baa758418b46f1be6a3304cbb7211d5e2f7', 'a9e07baa758418b46f1be6a3304cbb7211d5e2f7')
+          }
+          foreach ($file in $files.Keys) {
+            if ((git -C $stock rev-parse "HEAD:$file") -ne $files[$file][0] -or (git rev-parse "HEAD:$file") -ne $files[$file][1]) { throw "wrong inputs at $file" }
+          }
+          $probe = Join-Path $PWD 'validation/native_cache_probe.py'
+          python -B $probe $stock --expect stock; if ($LASTEXITCODE) { exit 1 }
+          python -B $probe $PWD --expect fixed; if ($LASTEXITCODE) { exit 1 }
+          Copy-Item core-xprojects/test_stamp.py "$stock/core-xprojects/test_stamp.py" -Force
+          $red = python -IB -m unittest discover -s "$stock/core-xprojects" -p test_stamp.py -k test_a_calls_relink 2>&1 | Out-String
+          $rc = $LASTEXITCODE; $red
+          if ($rc -ne 1 -or $red -notmatch "system='windows'" -or $red -notmatch 'FAILED \(failures=1\)') { exit 1 }
+          python -IB -m unittest discover -s core-xprojects -p test_stamp.py; if ($LASTEXITCODE) { exit 1 }
+          python -IB -m unittest discover -s core-xprojects/calls -p 'test_calls*.py'; if ($LASTEXITCODE) { exit 1 }
