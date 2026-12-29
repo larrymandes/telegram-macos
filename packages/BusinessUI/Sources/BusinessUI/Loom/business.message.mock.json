@@ -4,8 +4,14 @@
     "business.message": {
       "value": {
         "saved": null,
-        "shortcut": null
+        "kind": "greetings",
+        "avatar": "peer:1",
+        "title": "",
+        "hasHours": true
       }
+    },
+    "business.quickReplies": {
+      "value": []
     },
     "business.recipients": {
       "value": []
@@ -28,7 +34,15 @@
     "saveTimeout": {
       "libraries": {
         "business.setMessage": {
-          "sequence": [{"value": null, "delayMs": 45000}, {"value": null}]
+          "sequence": [
+            {
+              "value": null,
+              "delayMs": 45000
+            },
+            {
+              "value": null
+            }
+          ]
         }
       }
     },
@@ -40,13 +54,21 @@
         }
       }
     },
-    "confirmed": {"libraries": {"ui.ask": {"value": {"ok": true}}}},
+    "confirmed": {
+      "libraries": {
+        "ui.ask": {
+          "value": {
+            "ok": true
+          }
+        }
+      }
+    },
     "greeting": {
       "libraries": {
         "business.message": {
           "value": {
             "saved": {
-              "shortcutId": "hello",
+              "shortcutId": 30,
               "exclude": true,
               "ids": [
                 "1",
@@ -55,17 +77,24 @@
               ],
               "period": 14
             },
-            "shortcut": {
-              "id": "hello",
-              "avatar": "",
-              "title": "Greeting message",
+            "kind": "greetings",
+            "avatar": "",
+            "title": "Greeting message",
+            "hasHours": true
+          }
+        },
+        "business.quickReplies": {
+          "value": [
+            {
+              "id": 30,
+              "shortcut": "hello",
               "preview": {
                 "text": "Hello! Thanks for writing to us.",
                 "marks": []
               },
-              "count": 2
+              "total": 2
             }
-          }
+          ]
         },
         "business.recipients": {
           "value": [
@@ -129,7 +158,10 @@
               "ids": [],
               "period": 28
             },
-            "shortcut": null
+            "kind": "greetings",
+            "avatar": "peer:1",
+            "title": "",
+            "hasHours": true
           }
         }
       }
@@ -150,7 +182,7 @@
         "business.message": {
           "value": {
             "saved": {
-              "shortcutId": "away",
+              "shortcutId": 21,
               "exclude": false,
               "ids": [
                 "1"
@@ -160,17 +192,24 @@
               "end": 1800604800,
               "offline": false
             },
-            "shortcut": {
-              "id": "away",
-              "avatar": "",
-              "title": "Away message",
+            "kind": "away",
+            "avatar": "",
+            "title": "Away message",
+            "hasHours": true
+          }
+        },
+        "business.quickReplies": {
+          "value": [
+            {
+              "id": 21,
+              "shortcut": "away",
               "preview": {
                 "text": "We are closed.",
                 "marks": []
               },
-              "count": 1
+              "total": 1
             }
-          }
+          ]
         },
         "business.recipients": {
           "value": [
@@ -198,7 +237,10 @@
               "schedule": "outside",
               "offline": true
             },
-            "shortcut": null
+            "kind": "away",
+            "avatar": "peer:1",
+            "title": "",
+            "hasHours": true
           }
         }
       }
@@ -225,7 +267,10 @@
               ],
               "period": 21
             },
-            "shortcut": null
+            "kind": "greetings",
+            "avatar": "peer:1",
+            "title": "",
+            "hasHours": true
           }
         },
         "business.recipients": {
@@ -393,6 +438,14 @@
           }
         ]
       }
-    }
+    },
+    "sourceOrderdrm": {"libraries":{"business.message":{"byArgument":{"greetings":{"publish":[{"value":{"kind":"greetings","saved":{"shortcutId":7,"period":14},"hasHours":false,"avatar":"peer:1","title":""},"delayMs":300}]}}},"business.quickReplies":{"byArgument":{"true":{"publish":[{"value":[{"id":7,"shortcut":"hello","total":2,"preview":{"text":"QA","marks":[]}}],"delayMs":200}]}}}}},
+    "sourceOrderdmr": {"libraries":{"business.message":{"byArgument":{"greetings":{"publish":[{"value":{"kind":"greetings","saved":{"shortcutId":7,"period":14},"hasHours":false,"avatar":"peer:1","title":""},"delayMs":200}]}}},"business.quickReplies":{"byArgument":{"true":{"publish":[{"value":[{"id":7,"shortcut":"hello","total":2,"preview":{"text":"QA","marks":[]}}],"delayMs":300}]}}}}},
+    "sourceOrderrdm": {"libraries":{"business.message":{"byArgument":{"greetings":{"publish":[{"value":{"kind":"greetings","saved":{"shortcutId":7,"period":14},"hasHours":false,"avatar":"peer:1","title":""},"delayMs":300}]}}},"business.quickReplies":{"byArgument":{"true":{"publish":[{"value":[{"id":7,"shortcut":"hello","total":2,"preview":{"text":"QA","marks":[]}}],"delayMs":100}]}}}}},
+    "sourceOrderrmd": {"libraries":{"business.message":{"byArgument":{"greetings":{"publish":[{"value":{"kind":"greetings","saved":{"shortcutId":7,"period":14},"hasHours":false,"avatar":"peer:1","title":""},"delayMs":300}]}}},"business.quickReplies":{"byArgument":{"true":{"publish":[{"value":[{"id":7,"shortcut":"hello","total":2,"preview":{"text":"QA","marks":[]}}],"delayMs":100}]}}}}},
+    "sourceOrdermdr": {"libraries":{"business.message":{"byArgument":{"greetings":{"publish":[{"value":{"kind":"greetings","saved":{"shortcutId":7,"period":14},"hasHours":false,"avatar":"peer:1","title":""},"delayMs":200}]}}},"business.quickReplies":{"byArgument":{"true":{"publish":[{"value":[{"id":7,"shortcut":"hello","total":2,"preview":{"text":"QA","marks":[]}}],"delayMs":300}]}}}}},
+    "sourceOrdermrd": {"libraries":{"business.message":{"byArgument":{"greetings":{"publish":[{"value":{"kind":"greetings","saved":{"shortcutId":7,"period":14},"hasHours":false,"avatar":"peer:1","title":""},"delayMs":300}]}}},"business.quickReplies":{"byArgument":{"true":{"publish":[{"value":[{"id":7,"shortcut":"hello","total":2,"preview":{"text":"QA","marks":[]}}],"delayMs":200}]}}}}},
+    "kindGeneration": {"libraries":{"business.message":{"sequence":[{"publish":[{"value":{"kind":"greetings","saved":{"shortcutId":91,"period":14},"hasHours":false,"avatar":"peer:1","title":"obsolete greeting"},"delayMs":530}]},{"publish":[{"value":{"kind":"away","saved":{"shortcutId":92,"period":14},"hasHours":false,"avatar":"peer:1","title":"obsolete away"},"delayMs":250}]},{"publish":[{"value":{"kind":"greetings","saved":{"shortcutId":93,"period":14},"hasHours":false,"avatar":"peer:1","title":"current greeting"},"delayMs":120}]}]},"business.quickReplies":{"byArgument":{"true":{"value":[{"id":91,"shortcut":"hello","total":2,"preview":{"text":"QA","marks":[]}},{"id":92,"shortcut":"away","total":2,"preview":{"text":"QA","marks":[]}},{"id":93,"shortcut":"hello","total":2,"preview":{"text":"QA","marks":[]}}]}}}}},
+    "liveHours": {"state":{"kind":"away"},"libraries":{"business.message":{"byArgument":{"away":{"publish":[{"value":{"kind":"away","saved":{"shortcutId":92,"period":14},"hasHours":false,"avatar":"peer:1","title":"Old"},"delayMs":20},{"value":{"kind":"away","saved":{"shortcutId":92,"period":14},"hasHours":true,"avatar":"peer:1","title":"New"},"delayMs":40},{"value":{"kind":"away","saved":{"shortcutId":92,"period":14},"hasHours":false,"avatar":"peer:1","title":"Again"},"delayMs":60}]}}},"business.quickReplies":{"byArgument":{"true":{"value":[{"id":92,"shortcut":"away","total":2,"preview":{"text":"QA","marks":[]}}]}}}}}
   }
 }

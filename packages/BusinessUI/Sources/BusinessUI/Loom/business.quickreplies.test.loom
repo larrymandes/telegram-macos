@@ -127,3 +127,8 @@ test "an old edit menu cannot open the replacement quick reply" {
     handle("rowAction", args: [["editName", "hours", 22]])
     expectCall("ui.modal", count: 1)
 }
+
+test "the quick replies manager keeps the default refreshing source" {
+    expectCall("business.quickReplies", args: [], count: 1)
+    expectCall("business.quickReplies", args: [true], count: 0)
+}

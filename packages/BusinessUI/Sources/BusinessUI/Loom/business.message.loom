@@ -22,6 +22,8 @@ import "./business.shared.loom"
 state kind = "greetings"
 state barTitle = ""
 state data = nil from business.message(kind)
+state replies = nil from business.quickReplies(true)
+state currentMessage = nil
 state locale = nil from app.locale()
 state draft = nil
 state recipientUpdate = nil from business.recipients(activeIds(draft))
@@ -38,7 +40,14 @@ func away() = kind == "away"
 func dateLabel(timestamp) = timestamp == nil ? "" : dates.mediumDate(timestamp, floor(app.now()), locale == nil ? nil : locale.dates)
 func messageKey() = away() ? "Business.AwayMessage" : "Business.GreetingMessage"
 func activeIds(settings) = (settings.recipientMode == "selected" ? settings.include : settings.exclude) ?? []
-func shortcut() = deletedShortcut != nil && data.shortcut.id == deletedShortcut ? nil : data.shortcut
+func selectedShortcut() {
+    let savedId = data.saved?.shortcutId
+    let name = away() ? "away" : "hello"
+    let exact = savedId == nil ? nil : first(replies, reply => reply.id == savedId)
+    let item = exact ?? first(replies, reply => reply.shortcut == name || reply.shortcut == "_" + name)
+    return item == nil ? nil : ["id": item.id, "avatar": data.avatar, "title": data.title, "preview": item.preview, "count": item.total]
+}
+func shortcut() = deletedShortcut != nil && currentMessage.shortcut.id == deletedShortcut ? nil : currentMessage.shortcut
 func saveDraft() = !draft.enabled ? nil : [
     "shortcutId": shortcut().id,
     "exclude": draft.recipientMode == "all",
@@ -66,7 +75,7 @@ func normalizeSaved(raw) {
         "period": raw?.period ?? 7
     ]
 }
-func savedState() = normalizeSaved(data?.saved)
+func savedState() = normalizeSaved(currentMessage?.saved)
 func scheduleChanged(saved) = away() ? draft.schedule != saved.schedule || draft.offline != saved.offline ||
     (draft.schedule == "custom" && (draft.start != saved.start || draft.end != saved.end))
     : draft.period != saved.period
@@ -83,9 +92,15 @@ func needsSave() {
 
 on appear() { barTitle = kind == "away" ? "Business.AwayMessage.Title" : "Business.GreetingMessage.Title" }
 on change(name) {
-    if name == "data" {
-        if draft == nil && data != nil { draft = savedState() }
-        changed = needsSave()
+    if name == "data" || name == "replies" {
+        if data?.kind == kind && replies != nil {
+            let nextMessage = ["saved": data.saved, "hasHours": data.hasHours, "shortcut": selectedShortcut()]
+            if draft == nil || nextMessage != currentMessage {
+                currentMessage = nextMessage
+                if draft == nil { draft = savedState() }
+                changed = needsSave()
+            }
+        }
     } else if name == "recipientUpdate" {
         recipients = recipientUpdate
         recipientUpdate = nil
@@ -258,7 +273,7 @@ SettingsPage(sections: [
     ["id": "message", "header": upper(l10n(messageKey() + ".Title")), "hidden": off()],
     ["header": l10n("Business.Message.Schedule.Title"), "hidden": off() || !away(), "rows": [
         ["kind": "check", "id": "schedule_always", "title": l10n("Business.Message.Schedule.AlwaysSend"), "on": draft.schedule == "always"],
-        ["kind": "check", "id": "schedule_outside", "title": l10n("Business.Message.Schedule.OutsideHours"), "on": draft.schedule == "outside", "hidden": data.hasHours == false && !contains([draft.schedule, savedState().schedule], "outside")],
+        ["kind": "check", "id": "schedule_outside", "title": l10n("Business.Message.Schedule.OutsideHours"), "on": draft.schedule == "outside", "hidden": currentMessage.hasHours == false && !contains([draft.schedule, savedState().schedule], "outside")],
         ["kind": "check", "id": "schedule_custom", "title": l10n("Business.Message.Schedule.Custom"), "on": draft.schedule == "custom"]]],
     ["footer": l10n("Business.Away.OnlyOffline.Info"), "hidden": off() || !away(), "rows": [
         ["kind": "switch", "id": "only_offline", "title": l10n("Business.Away.OnlyOffline"), "on": draft.offline]]],
