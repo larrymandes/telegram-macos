@@ -201,3 +201,8 @@ test "an old menu cannot delete the replacement quick reply" {
     expectCall("ui.ask", count: 0)
     expectCall("business.deleteQuickReplies", count: 0)
 }
+
+test "the quick replies manager keeps the default refreshing source" {
+    expectCall("business.quickReplies", args: [], count: 1)
+    expectCall("business.quickReplies", args: [true], count: 0)
+}

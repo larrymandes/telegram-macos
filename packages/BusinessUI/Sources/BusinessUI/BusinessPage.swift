@@ -43,8 +43,8 @@ final class BusinessPage: LoomAppDataHost, LoomBoundLibrary {
                 return ["enabled": .bool(intro != nil), "title": .string(intro?.title ?? ""), "text": .string(intro?.text ?? ""), "sticker": .string(self?.sticker(intro?.stickerFile) ?? "")]
             }
         case .greetingSticker: values = engine.stickers.randomGreetingSticker() |> deliverOnMainQueue |> map { [weak self] in .string(self?.sticker($0?.file) ?? "") }
-        case .quickReplies:
-            disposables.add(account.keepShortcutMessageListUpdated().start())
+        case let .quickReplies(cacheOnly):
+            if cacheOnly != true { disposables.add(account.keepShortcutMessageListUpdated().start()) }
             values = account.shortcutMessageList(onlyRemote: false) |> map { .list($0.items.map { .record(Self.shortcut($0, context)) }) }
         case .businessLinks:
             disposables.add(account.refreshBusinessChatLinks().start())
@@ -66,7 +66,16 @@ final class BusinessPage: LoomAppDataHost, LoomBoundLibrary {
                 self?.avatars?.update(bots.map { $0._asPeer() })
                 return .list(bots.map(Self.bot))
             })
-        case let .businessMessage(kind): values = message(away: kind == "away")
+        case let .businessMessage(kind):
+            let saved = kind == "away"
+                ? opening(engine.data.get(Item.BusinessAwayMessage(id: me))) |> map { $0.map(Self.away) ?? .null }
+                : opening(engine.data.get(Item.BusinessGreetingMessage(id: me))) |> map { $0.map(Self.greeting) ?? .null }
+            values = combineLatest(queue: .mainQueue(), saved, engine.data.subscribe(Item.Peer(id: me), Item.BusinessHours(id: me))) |> map { [weak self] saved, live in
+                let peer = live.0?._asPeer()
+                self?.avatars?.update([peer].compactMap { $0 })
+                return ["kind": .string(kind), "saved": saved, "hasHours": .bool(live.1 != nil),
+                        "avatar": .string(LoomPeerAvatars.name(me)), "title": .string(peer?.displayTitle ?? "")]
+            }
         default: return {}
         }
         disposables.add((values |> distinctUntilChanged |> deliverOnMainQueue).start(next: update))
@@ -93,21 +102,6 @@ extension BusinessPage {
                  "verified": .bool(peer.isVerified), "scam": .bool(peer.isScam), "fake": .bool(peer.isFake), "premium": .bool(peer.isPremium),
                  "emojiStatus": .bool(peer.emojiStatus != nil), "verificationIcon": .bool(peer.verificationIconFileId != nil)]
             })
-        }
-    }
-
-    private func message(away: Bool) -> Signal<Value, NoError> {
-        let context = self.context, data = context.engine.data, me = context.peerId, names = away ? ["away", "_away"] : ["hello", "_hello"]
-        let saved: Signal<(Value, Int32?), NoError> = away
-            ? opening(data.get(Item.BusinessAwayMessage(id: me))) |> map { ($0.map(Self.away) ?? .null, $0?.shortcutId) }
-            : opening(data.get(Item.BusinessGreetingMessage(id: me))) |> map { ($0.map(Self.greeting) ?? .null, $0?.shortcutId) }
-        return combineLatest(queue: .mainQueue(), saved, context.engine.accountData.shortcutMessageList(onlyRemote: false), data.subscribe(Item.Peer(id: me), Item.BusinessHours(id: me))) |> map { [weak self] saved, list, live in
-            self?.avatars?.update([live.0?._asPeer()].compactMap { $0 })
-            let item = list.items.first { saved.1 != nil && $0.id == saved.1 } ?? list.items.first { names.contains($0.shortcut) }
-            return ["saved": saved.0, "hasHours": .bool(live.1 != nil), "shortcut": item.map { item in
-                let shown: LoomRecord = ["avatar": .string(LoomPeerAvatars.name(me)), "title": .string(live.0?._asPeer().displayTitle ?? ""), "count": .int(item.totalCount)]
-                return .record(Self.shortcut(item, context).merging(shown))
-            } ?? .null]
         }
     }
 
