@@ -1,0 +1,148 @@
+name: AssistantStudio frozen Linux isolated package verification
+on:
+  push:
+    branches: [dot-assistantstudio-linux-qa-82df3a-v1]
+    paths: [.github/workflows/qa-assistantstudio-linux-82df3a.yml]
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.repository == 'larrymandes/telegram-macos' && github.repository_id == '1507483899' && github.repository_owner_id == '156687843' && github.ref == 'refs/heads/dot-assistantstudio-linux-qa-82df3a-v1' && github.event_name == 'push' && github.event.repository.private == false && github.event.created == true && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      CARGO_BUILD_JOBS: '2'
+      TELEGRAM_RUST_STANDALONE: '1'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      BASE: 82df3aefe22b196942b9cb03bbc3259c4d4bd66b
+      CAND: cb7bed90be1aef196fac62e23c5888bf70a8d60f
+      SOURCE: packages/AssistantStudio/Sources/AssistantStudio/StudioLookup.swift
+    steps:
+      - name: Confirm reviewed public first-create standard runner
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 && "$RUNNER_ENVIRONMENT" == github-hosted && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          . /etc/os-release
+          [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]]
+          python3 -I - <<'PY'
+          import json, os
+          with open(os.environ["GITHUB_EVENT_PATH"]) as f: e=json.load(f)
+          assert e["created"] is True and e["deleted"] is False and e["forced"] is False
+          assert e["before"]=="0"*40 and e["after"]==os.environ["GITHUB_SHA"]
+          assert e["repository"]["private"] is False and e["repository"]["id"]==1507483899 and e["repository"]["owner"]["id"]==156687843
+          PY
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 5
+        with:
+          ref: ${{ github.sha }}
+          path: qa
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          sparse-checkout: .github/workflows/qa-assistantstudio-linux-82df3a.yml
+          sparse-checkout-cone-mode: false
+      - name: Verify that the QA child only adds the workflow
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd qa
+          test "$(git show -s --format=%P HEAD)" = "$BASE"
+          test "$(git diff --name-status HEAD^ HEAD)" = $'A\t.github/workflows/qa-assistantstudio-linux-82df3a.yml'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 8
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.BASE }}
+          path: app
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 5
+        with:
+          repository: larrymandes/telegram-macos
+          ref: ${{ env.CAND }}
+          path: candidate-src
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          sparse-checkout: packages/AssistantStudio/Sources/AssistantStudio/StudioLookup.swift
+          sparse-checkout-cone-mode: false
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        timeout-minutes: 12
+        with: {swift-version: swift-6.4.4-release, swift-build: 6.4.4-RELEASE}
+      - name: Native prerequisites and exact public dependencies
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          bin="$HOME/swift-6.4.4-RELEASE-ubuntu24.04/usr/bin"
+          test -x "$bin/swift"; test -x "$bin/swiftc"
+          export PATH="$bin:$PATH"; hash -r
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
+          "$bin/swift" --version | grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ca-certificates git python3 clang-18 lld-18 lld llvm-18 cmake ninja-build make g++ pkg-config binutils libfontconfig-dev libfreetype-dev libx11-dev libasound2-dev libegl-dev libgl-dev bubblewrap xdg-dbus-proxy fonts-dejavu-core fonts-noto-color-emoji
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install 1.96.1 --profile minimal
+          rustup default 1.100.0
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          test "$(git -C candidate-src rev-parse HEAD)" = "$CAND"
+          test "$(git -C candidate-src show -s --format=%P HEAD)" = 23e7aa6df9ef30356e315ecd25697e43bbc4e6d5
+          test "$(git -C candidate-src diff --name-only HEAD^ HEAD)" = "$SOURCE"
+          test "$(git -C candidate-src hash-object "$SOURCE")" = fd1f98b828117eba79d08fc160d81f8cd03ab312
+          cd app
+          test "$(git rev-parse HEAD)" = "$BASE"
+          test "$(git hash-object "$SOURCE")" = 3c91c7c75b04bf223332bc01c79e4127eb20a1e4
+          git submodule update --init --jobs 2 -- packages/Loom third-party/widget-sandbox tools/agent-harness
+          test "$(git -C packages/Loom rev-parse HEAD)" = c6934f6b14f3e3711f975a76b637554e4ca335e3
+          test "$(git -C third-party/widget-sandbox rev-parse HEAD)" = db919c1c0c4f1cb292eba3af17740a08448ada25
+          test "$(git -C tools/agent-harness rev-parse HEAD)" = 776f7e993f86a4258477b4671dc2976acd8884ed
+          test -f tools/agent-harness/Packages/LocalAgent/Sources/LocalAgent/Resources/telegram-tools.json
+          test ! -f submodules/telegram-ios/.git
+          (cd rust/app && cargo fetch --locked --target x86_64-unknown-linux-gnu)
+          df -h .; free -h
+      - name: Check reviewed source and run official isolated suites
+        timeout-minutes: 128
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          unset TELEGRAM_ENGINE
+          cd app
+          ev="$RUNNER_TEMP/studio-evidence"; mkdir -m700 "$ev"
+          printf '%s\n' "Baseline=$BASE" "Candidate=$CAND (only reviewed source blob over baseline)" "RUN=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" 'Candidate isolated package tests; NOT full app; baseline suite not executed on this runner; Mac route delegated to maintainers.' >"$ev/identity.txt"
+          { swift --version; (cd rust/app && rustc --version && cargo --version); uname -a; git submodule status; } >>"$ev/identity.txt"
+          git diff --exit-code --ignore-submodules=all
+          cp -- "$GITHUB_WORKSPACE/candidate-src/$SOURCE" "$SOURCE"
+          test "$(git hash-object "$SOURCE")" = fd1f98b828117eba79d08fc160d81f8cd03ab312
+          test "$(git diff --name-only --ignore-submodules=all)" = "$SOURCE"
+          for check in lint-deps lint-swift-size lint-portable; do
+            rc=0; python3 -B "tools/$check" --ci || rc=$?
+            printf '%s %s\n' "$check" "$rc" >>"$ev/lint-exit.txt"
+          done
+          cpu=$(python3 -c 'import os; print(",".join(map(str,sorted(os.sched_getaffinity(0))[:2])))')
+          rc=0
+          timeout -k 20s 115m taskset -c "$cpu" python3 -B tools/test-linux-parsers AssistantStudioTests StudioCoreTests >"$RUNNER_TEMP/studio-tests.log" 2>&1 || rc=$?
+          printf '%s\n' "$rc" >"$ev/tests-exit.txt"
+          tail -n 40 "$RUNNER_TEMP/studio-tests.log" || true
+          grep -E '^\| (AssistantStudioTests|StudioCoreTests) \|' "$RUNNER_TEMP/studio-tests.log" >"$ev/suites.txt" || true
+          for suite in AssistantStudioTests StudioCoreTests; do
+            for suffix in .xml -swift-testing.xml; do
+              report=".build/linux-parsers/$suite$suffix"
+              if test -f "$report"; then cp -- "$report" "$ev/"; fi
+            done
+          done
+          test "$(git diff --name-only --ignore-submodules=all)" = "$SOURCE"
+          test "$(git hash-object "$SOURCE")" = fd1f98b828117eba79d08fc160d81f8cd03ab312
+          test "$rc" = 0
+          test "$(grep -c ' 0$' "$ev/lint-exit.txt")" = 3
+          test "$(grep -c '| passed |$' "$ev/suites.txt")" = 2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: assistantstudio-isolated-82df3a-${{ github.run_id }}
+          path: ${{ runner.temp }}/studio-evidence/
+          if-no-files-found: warn
+          retention-days: 1
