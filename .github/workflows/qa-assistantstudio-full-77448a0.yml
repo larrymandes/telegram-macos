@@ -1,0 +1,259 @@
+name: AssistantStudio full-checkout baseline and candidate verification
+on:
+  push:
+    branches: [dot-assistantstudio-fullqa-77448a0-v1]
+    paths: [.github/workflows/qa-assistantstudio-full-77448a0.yml]
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.repository == 'larrymandes/telegram-macos' && github.repository_id == '1507483899' && github.repository_owner_id == '156687843' && github.ref == 'refs/heads/dot-assistantstudio-fullqa-77448a0-v1' && github.event_name == 'push' && github.event.repository.private == false && github.event.created == true && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      CARGO_BUILD_JOBS: '2'
+      TELEGRAM_RUST_STANDALONE: '1'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      BASE: 77448a0b029edc33d17ef176ceb48b82b48200a7
+      CAND: ca69118e305d087d7b9bf28214b1983e6383b99c
+      SOURCE: packages/AssistantStudio/Sources/AssistantStudio/StudioLookup.swift
+    steps:
+      - name: Confirm reviewed public first-create standard runner
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 && "$RUNNER_ENVIRONMENT" == github-hosted && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          . /etc/os-release
+          [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]]
+          python3 -I - <<'PY'
+          import json, os
+          with open(os.environ["GITHUB_EVENT_PATH"]) as f: e=json.load(f)
+          assert e["created"] is True and e["deleted"] is False and e["forced"] is False
+          assert e["before"]=="0"*40 and e["after"]==os.environ["GITHUB_SHA"]
+          assert e["repository"]["private"] is False and e["repository"]["id"]==1507483899 and e["repository"]["owner"]["id"]==156687843
+          PY
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 5
+        with:
+          ref: ${{ github.sha }}
+          path: qa
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          sparse-checkout: .github/workflows/qa-assistantstudio-full-77448a0.yml
+          sparse-checkout-cone-mode: false
+      - name: Verify that the QA child only adds the workflow
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd qa
+          test "$(git show -s --format=%P HEAD)" = "$BASE"
+          test "$(git diff --name-status HEAD^ HEAD)" = $'A\t.github/workflows/qa-assistantstudio-full-77448a0.yml'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 8
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.BASE }}
+          path: app
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 5
+        with:
+          repository: larrymandes/telegram-macos
+          ref: ${{ env.CAND }}
+          path: candidate-src
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          sparse-checkout: packages/AssistantStudio/Sources/AssistantStudio/StudioLookup.swift
+          sparse-checkout-cone-mode: false
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        timeout-minutes: 12
+        with: {swift-version: swift-6.4.4-release, swift-build: 6.4.4-RELEASE}
+      - name: Native prerequisites and exact public dependencies
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          bin="$HOME/swift-6.4.4-RELEASE-ubuntu24.04/usr/bin"
+          test -x "$bin/swift"; test -x "$bin/swiftc"
+          export PATH="$bin:$PATH"; hash -r
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
+          "$bin/swift" --version | grep -Fx 'Swift version 6.4.4 (swift-6.4.4-RELEASE)'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ca-certificates git python3 clang-18 lld-18 lld llvm-18 cmake ninja-build make g++ pkg-config binutils libfontconfig-dev libfreetype-dev libx11-dev libasound2-dev libegl-dev libgl-dev bubblewrap xdg-dbus-proxy fonts-dejavu-core fonts-noto-color-emoji zlib1g-dev
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install 1.96.1 --profile minimal
+          rustup default 1.100.0
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          test "$(git -C candidate-src rev-parse HEAD)" = "$CAND"
+          test "$(git -C candidate-src show -s --format=%P HEAD)" = 77448a0b029edc33d17ef176ceb48b82b48200a7
+          test "$(git -C candidate-src diff --name-only HEAD^ HEAD)" = "$SOURCE"
+          test "$(git -C candidate-src hash-object "$SOURCE")" = c85d73d0431a4de618264cdc402a3b76f344a2ac
+          cd app
+          test "$(git rev-parse HEAD)" = "$BASE"
+          test "$(git hash-object "$SOURCE")" = 3b1159646f5c1a7892182135f75259571a9d1dba
+          git submodule update --init --jobs 2 -- packages/Loom third-party/widget-sandbox tools/agent-harness
+          test "$(git -C packages/Loom rev-parse HEAD)" = 842783b3e6a5306b25054b5fd25bb4105b9f2f7d
+          test "$(git -C third-party/widget-sandbox rev-parse HEAD)" = db919c1c0c4f1cb292eba3af17740a08448ada25
+          test "$(git -C tools/agent-harness rev-parse HEAD)" = 776f7e993f86a4258477b4671dc2976acd8884ed
+          test -f tools/agent-harness/Packages/LocalAgent/Sources/LocalAgent/Resources/telegram-tools.json
+          test ! -f submodules/telegram-ios/.git
+          (cd rust/app && cargo fetch --locked --target x86_64-unknown-linux-gnu)
+          df -h .; free -h
+      - name: Native untouched baseline package build and tests
+        timeout-minutes: 145
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          unset TELEGRAM_ENGINE
+          cd app
+          ev="$RUNNER_TEMP/studio-evidence"; mkdir -m700 "$ev"; mkdir "$ev/base" "$ev/candidate"
+          printf '%s\n' "Baseline=$BASE" "Candidate=$CAND" "RUN=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" 'Full original package manifests; public-only whole builds of AssistantStudio and LoomTelegramAPI; native unfiltered debug tests of AssistantStudio package only. No full Telegram app or Mac run. Historical isolated run 53162967188 is separate.' >"$ev/identity.txt"
+          { swift --version; (cd rust/app && rustc --version && cargo --version); uname -a; git submodule status; } >>"$ev/identity.txt"
+          git diff --exit-code --ignore-submodules=all
+          test "$(git hash-object "$SOURCE")" = 3b1159646f5c1a7892182135f75259571a9d1dba
+          cpu=$(python3 -c 'import os; print(",".join(map(str,sorted(os.sched_getaffinity(0))[:2])))')
+          rc=0
+          timeout -k 30s 95m taskset -c "$cpu" python3 -B tools/test-linux-packages AssistantStudio LoomTelegramAPI >"$ev/base/build.log" 2>&1 || rc=$?
+          printf '%s\n' "$rc" >"$ev/base/build-exit.txt"
+          tail -n 40 "$ev/base/build.log"
+          if [[ "$rc" == 0 ]] && grep -Fxq '2 of 2 packages build whole.' "$ev/base/build.log"; then
+            rc=0
+            timeout -k 30s 45m taskset -c "$cpu" swift test --package-path packages/AssistantStudio --scratch-path "$PWD/.build/linux-packages/AssistantStudio" --jobs 2 --enable-swift-testing --parallel --num-workers 1 --verbose --experimental-xunit-message-failure --xunit-output "$ev/base/AssistantStudio.xml" >"$ev/base/tests.log" 2>&1 || rc=$?
+            printf '%s\n' "$rc" >"$ev/base/tests-exit.txt"
+            tail -n 50 "$ev/base/tests.log"
+          fi
+          git diff --exit-code --ignore-submodules=all
+          test "$(git hash-object "$SOURCE")" = 3b1159646f5c1a7892182135f75259571a9d1dba
+      - name: Exact reviewed candidate package build and tests
+        timeout-minutes: 120
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          unset TELEGRAM_ENGINE
+          cd app
+          ev="$RUNNER_TEMP/studio-evidence"
+          test -f "$ev/base/tests-exit.txt" || { echo 'Baseline did not reach test command; no repetitive build on candidate.'; exit 1; }
+          test "$(git rev-parse HEAD)" = "$BASE"
+          git diff --exit-code --ignore-submodules=all
+          cp -- "$GITHUB_WORKSPACE/candidate-src/$SOURCE" "$SOURCE"; touch "$SOURCE"
+          test "$(git hash-object "$SOURCE")" = c85d73d0431a4de618264cdc402a3b76f344a2ac
+          test "$(git diff --name-only --ignore-submodules=all)" = "$SOURCE"
+          test ! -L .build && test ! -L .build/linux-packages
+          rm -rf -- .build/linux-packages/AssistantStudio .build/linux-packages/LoomTelegramAPI
+          for check in lint-deps lint-swift-size lint-portable; do
+            rc=0; python3 -B "tools/$check" --ci || rc=$?
+            printf '%s %s\n' "$check" "$rc" >>"$ev/candidate/lint-exit.txt"
+          done
+          cpu=$(python3 -c 'import os; print(",".join(map(str,sorted(os.sched_getaffinity(0))[:2])))')
+          rc=0
+          timeout -k 30s 70m taskset -c "$cpu" python3 -B tools/test-linux-packages AssistantStudio LoomTelegramAPI >"$ev/candidate/build.log" 2>&1 || rc=$?
+          printf '%s\n' "$rc" >"$ev/candidate/build-exit.txt"
+          tail -n 40 "$ev/candidate/build.log"
+          if [[ "$rc" == 0 ]] && grep -Fxq '2 of 2 packages build whole.' "$ev/candidate/build.log"; then
+            rc=0
+            timeout -k 30s 45m taskset -c "$cpu" swift test --package-path packages/AssistantStudio --scratch-path "$PWD/.build/linux-packages/AssistantStudio" --jobs 2 --enable-swift-testing --parallel --num-workers 1 --verbose --experimental-xunit-message-failure --xunit-output "$ev/candidate/AssistantStudio.xml" >"$ev/candidate/tests.log" 2>&1 || rc=$?
+            printf '%s\n' "$rc" >"$ev/candidate/tests-exit.txt"
+            tail -n 50 "$ev/candidate/tests.log"
+          fi
+          test "$(git diff --name-only --ignore-submodules=all)" = "$SOURCE"
+          test "$(git hash-object "$SOURCE")" = c85d73d0431a4de618264cdc402a3b76f344a2ac
+      - name: Compare exact reported case identities and preserve receipts
+        if: always()
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd app
+          ev="$RUNNER_TEMP/studio-evidence"
+          test -d "$ev"
+          python3 -B - "$ev" <<'PY'
+          import collections, json, pathlib, re, runpy, sys, xml.etree.ElementTree as ET
+          ev=pathlib.Path(sys.argv[1])
+          sys.path.insert(0,str(pathlib.Path("tools").resolve()))
+          helpers=runpy.run_path("tools/tgtest",run_name="qa_import")
+          expected={
+              "AssistantStudioTests.AgentDocsTests/testRankingAndSourceCoverage",
+              "AssistantStudioTests.LoomDeveloperTests/testAppAccessRunsAnAppOnlyFunctionInADevelopmentProject",
+              "AssistantStudioTests.LoomDeveloperTests/testSensitiveNormalTamperedIndexAndExportLevels",
+              "AssistantStudioTests.StarterTests/testEveryStarterCompilesPassesItsTestsAndPreviews",
+              "AssistantStudioTests.StarterTests/testHarnessGuideIsGeneratedFromTheCurrentCode",
+          }
+          def read_leg(side):
+              d=ev/side
+              assert (d/"build-exit.txt").read_text().strip()=="0",side+" build failed"
+              assert "2 of 2 packages build whole." in (d/"build.log").read_text(),side+" whole build not proven"
+              rc=int((d/"tests-exit.txt").read_text().strip())
+              assert rc in (0,1),side+" tests interrupted"
+              log=d/"tests.log"
+              assert helpers["interrupted_by_signal"](rc,str(log)) is None,side+" tests signaled"
+              x=d/"AssistantStudio.xml"
+              assert x.is_file(),side+" XCTest XML missing"
+              records=helpers["cases"](str(x),with_skips=True,log_path=str(log))
+              assert records,side+" no XCTest cases"
+              assert all(skipped is not None for _,_,_,skipped in records),side+" ambiguous skips"
+              swift=d/"AssistantStudio-swift-testing.xml"
+              if swift.is_file():
+                  additional=helpers["cases"](str(swift),with_skips=True)
+                  assert additional is not None,side+" unusable Swift Testing report"
+                  records+=additional
+              else:
+                  raise AssertionError(side+" Swift Testing report missing")
+              cases={}
+              for module,name,failed,skipped in records:
+                  key=module+"/"+name
+                  assert key not in cases,side+" duplicate "+key
+                  cases[key]="failed" if failed else "skipped" if skipped else "passed"
+              for target in ("AssistantStudioTests","StudioCoreTests"):
+                  assert any(k.startswith(target+".") and v!="skipped" for k,v in cases.items()),side+" "+target+" not exercised"
+              failures={k for k,v in cases.items() if v=="failed"}
+              assert rc==int(bool(failures)),side+" return status disagrees with XML"
+              (d/"case-status.json").write_text(json.dumps(cases,indent=2,sort_keys=True)+"\n")
+              print(side,dict(collections.Counter(cases.values())),"failures:",sorted(failures))
+              return cases,failures
+          state={"result":"HOLD","historical_isolated_run":53162967188}
+          try:
+              base,bf=read_leg("base")
+              cand,cf=read_leg("candidate")
+              assert (ev/"candidate/lint-exit.txt").read_text().splitlines()==["lint-deps 0","lint-swift-size 0","lint-portable 0"],"candidate lint failure"
+              assert base==cand,"case identity/status differs"
+              assert bf==cf and (not bf or bf==expected),"failure names differ from historical five"
+              state={"result":"MATCH_REQUIRES_HUMAN_REVIEW" if bf else "GREEN_REQUIRES_HUMAN_REVIEW","historical_isolated_run":53162967188,"total":len(base),"failed":sorted(bf)}
+          except (AssertionError,OSError,ValueError,TypeError) as err:
+              state["reason"]=str(err)
+          (ev/"comparison.json").write_text(json.dumps(state,indent=2)+"\n")
+          print(json.dumps(state))
+          if state["result"]=="HOLD": sys.exit(1)
+          PY
+      - name: Bound and hash evidence archive inputs
+        id: evidence
+        if: always()
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          ev="$RUNNER_TEMP/studio-evidence"
+          test -d "$ev"
+          python3 -B - "$ev" <<'PY'
+          import hashlib, json, pathlib, sys
+          root=pathlib.Path(sys.argv[1])
+          inventory={}
+          for p in sorted(root.rglob("*")):
+              if not p.is_file(): continue
+              assert p.is_relative_to(root) and not p.is_symlink()
+              assert p.stat().st_size <= 100*1024*1024, "Evidence exceeds safety bound"
+              inventory[str(p.relative_to(root))]={"bytes":p.stat().st_size,"sha256":hashlib.file_digest(p.open("rb"),"sha256").hexdigest()}
+          assert sum(v["bytes"] for v in inventory.values()) <= 200*1024*1024, "Evidence exceeds total safety bound"
+          (root/"inventory.json").write_text(json.dumps(inventory,indent=2)+"\n")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.evidence.outcome == 'success'
+        timeout-minutes: 4
+        with:
+          name: assistantstudio-full-77448a0-${{ github.run_id }}
+          path: ${{ runner.temp }}/studio-evidence/
+          if-no-files-found: warn
+          retention-days: 1
